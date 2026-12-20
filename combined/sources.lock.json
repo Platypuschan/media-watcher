@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "sources": {
+    "aw": {
+      "repository": "https://github.com/Platypuschan/aw-watch",
+      "commit": "8d6d64efc0d4a07f7c7ebfc4667b695e7196b10d",
+      "files": {
+        "aw-watch.py": "ec069282735ff84370d0ac8b9295aa84542c359d73d411a1d38cc079d6fd7c27",
+        "aw-watch-web.py": "86a49033e0f8d187ba03f247e7cd2d695eff1797291aa9a82f101c0aa4707a14",
+        "docker/entrypoint.py": "4bb67dbd4556666f7d138b85673633cf96a585561994ccb32d9f8e99eb3cf272",
+        "jdctl/jdctl.py": "c56ef348124999926832b275719d5a61072ef6a30790e3f4c18fb36e044bfcdc",
+        "jdctl/jd-add": "dab0a5a4d0940a2d7900b85c24a867cd6eeb523c85c56c11e637a77e97e5057a"
+      }
+    },
+    "bs": {
+      "repository": "https://github.com/Platypuschan/bs-watch",
+      "commit": "9371ebde87c6ba88a71163fa67fecd60ac7a22e5",
+      "files": {
+        "bs-watch-web.py": "a5fc35b78272df3ceda3b11b74e482a19724612444852cf098712c59886cb7f9",
+        "bs-watch.py": "0c917b92c70b72649903815c66611a33dea42bf4ada7b706b1550d9efbcd621a",
+        "docker/entrypoint.py": "a3e77a48909849c1074b099651fcb2d69ea8d29fee6f424cca47b67b85068e45",
+        "jdctl/README.md": "9892770c477b2a6e3e15210bcffddb91e3d28451bb1f30149e64f97b12783216",
+        "jdctl/jd-add": "dab0a5a4d0940a2d7900b85c24a867cd6eeb523c85c56c11e637a77e97e5057a",
+        "jdctl/jdctl.py": "c56ef348124999926832b275719d5a61072ef6a30790e3f4c18fb36e044bfcdc",
+        "tests/bs_fixtures.py": "2868b0a4b4944293d664f174f3bf20ca2e0e385e16628800e9054a3a832ec0ef",
+        "tests/test_bs_watch.py": "d1f61994c98abb63f568527c7c01af02cdcb8243dd4da2ebabf643fd6b6f30e2",
+        "tests/test_entrypoint.py": "d9b74220a9b188306e55de47681dc095ecbdd95b2e551b60718ade94f3d7ee24",
+        "tests/test_hoster_exhaustion.py": "e06f9eb831dff7f13ae0aee93e3101b87e0576841eedb595fa34edf63aa392c1",
+        "tests/test_jdctl_plan.py": "d075bb8f3a1dccba26976089734f4e85015de2f6acaf07278c76369bc16748f8",
+        "tests/test_jdctl_single.py": "2af39c5d04cd82f10ba58548f79eceeec5f549ec03e327543f6084ca2a2ba371",
+        "tests/test_job_failsafe.py": "4537908305026ae549e9d05261edcf5c1e0987e5d9d934d3d863e85abe8f9c89",
+        "tests/test_media.py": "a9fe88c76bad0323d13f92039e674c1030990705cb6bdb287eaae38977909f43",
+        "tests/test_regressions.py": "dd5d72036882e18c90565c3b1fc968a2d67d8f48fe496bc8adff5cb5f02b3e10",
+        "tests/test_retry_loop_adopt.py": "7fac26f5fab7e3b1ef8cd281618c70622de7e766c9730949c525d13dcf482421",
+        "tests/test_scan_lock.py": "ccd6bc8d150733e8660bd5ef2eacb9e0b34e0d46aea2a29396ed228033f7f93f",
+        "tests/test_shared_jdownloader.py": "6a4ed00e6a088063f8818aaf21f2b78a20083627ce6cadc662182c4fc83387d2",
+        "tests/test_video_pick.py": "dbb0d88c8937fc3fdc31150f2be1de918440650ec2071fefad0e5109fdd2d188",
+        "tests/test_web.py": "a3320cae264d88908e83ba0115a0767962e0c004cb03d8587130a9843fac93bb"
+      }
+    }
+  }
+}

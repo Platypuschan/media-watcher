@@ -1,0 +1,88 @@
+name: Media Watcher image
+on:
+  pull_request:
+    paths:
+      - 'combined/**'
+      - 'tests/**'
+      - 'aw-watch.py'
+      - 'aw-watch-web.py'
+      - 'docker/entrypoint.py'
+      - 'jdctl/**'
+      - '.dockerignore'
+      - '.github/workflows/combined-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'combined/**'
+      - 'tests/**'
+      - 'aw-watch.py'
+      - 'aw-watch-web.py'
+      - 'docker/entrypoint.py'
+      - 'jdctl/**'
+      - '.dockerignore'
+      - '.github/workflows/combined-image.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Explicitly publish the tested main image to GHCR
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+jobs:
+  combined:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+      - name: Validate compose example
+        env:
+          AW_WEB_PASSWORD: ci-fixture-only
+          BS_WEB_PASSWORD: ci-fixture-only
+        run: docker compose -f combined/compose.yaml config -q
+      - name: Verify pinned inputs
+        run: python combined/sources.py
+      - name: Build (includes both full provider suites and supervisor tests)
+        run: docker build --build-arg REVISION="$GITHUB_SHA" -f combined/Dockerfile -t localhost/media-watcher:local .
+      - name: Exercise actual image (offline, no real JDownloader)
+        env:
+          CONTAINER_ENGINE: docker
+          WATCH_IMAGE: localhost/media-watcher:local
+        run: python combined/tests/image_smoke.py
+  publish:
+    needs: combined
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.14'
+      # Separate job and runner: rebuild and exercise this exact artifact before publishing.
+      - name: Build publication artifact
+        run: docker build --build-arg REVISION="$GITHUB_SHA" -f combined/Dockerfile -t localhost/media-watcher:local .
+      - name: Exercise publication artifact
+        env:
+          CONTAINER_ENGINE: docker
+          WATCH_IMAGE: localhost/media-watcher:local
+        run: python combined/tests/image_smoke.py
+      - name: Publish default-branch image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/media-watcher"
+          docker tag localhost/media-watcher:local "$IMAGE:main"
+          docker tag localhost/media-watcher:local "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:main"
+          docker push "$IMAGE:sha-$GITHUB_SHA"

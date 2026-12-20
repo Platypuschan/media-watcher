@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.db
+*.db.lock
+.env
+.env.*
+!.env.example
+*.oci.tar
+*.docker.tar

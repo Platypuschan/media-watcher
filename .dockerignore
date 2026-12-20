@@ -1,0 +1,9 @@
+.git
+.coding-server
+**/__pycache__
+*.db
+**/.env
+**/.env.*
+!**/.env.example
+*.oci.tar
+*.docker.tar

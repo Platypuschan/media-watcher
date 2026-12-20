@@ -1,0 +1,24 @@
+{
+  "base_url": "https://aniworld.to",
+  "db": "/var/lib/aw-watch/aw-watch.db",
+  "jd_add": "/usr/local/bin/jd-add",
+  "jdctl": "/usr/local/bin/jdctl",
+  "languages": [
+    "de",
+    "de-sub"
+  ],
+  "upgrade_language": false,
+  "full_sync_hours": 24,
+  "request_delay": 1.5,
+  "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128 Safari/537.36",
+  "resolve_redirects": true,
+  "host_order": [],
+  "max_queue_per_run": 1,
+  "max_active": 1,
+  "download_dir": null,
+  "package_name": "{series} - {code} [{lang}]",
+  "failed_grace_minutes": 20,
+  "max_attempts": 3,
+  "retry_minutes": 120,
+  "remove_failed_links": true
+}

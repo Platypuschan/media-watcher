@@ -1,0 +1,66 @@
+# Build first or load the exported image; this file does not deploy automatically.
+# Copy .env.example to .env and set credentials and existing dataset paths.
+configs:
+  jd-local-api:
+    content: |
+      #!/bin/sh
+      set -eu
+      F=/config/cfg/org.jdownloader.api.RemoteAPIConfig.json
+      [ -s "$$F" ] || echo '{}' > "$$F"
+      jq '. + {deprecatedapienabled: true, deprecatedapilocalhostonly: false, deprecatedapiport: 3128}' "$$F" > "$$F.tmp"
+      mv "$$F.tmp" "$$F"
+services:
+  jdownloader:
+    image: jlesage/jdownloader-2:v26.09.1
+    configs:
+      - source: jd-local-api
+        target: /etc/cont-init.d/56-local-api.sh
+        mode: 0755
+    environment:
+      USER_ID: "568"
+      GROUP_ID: "568"
+      TZ: Europe/Berlin
+      KEEP_APP_RUNNING: "1"
+      MYJDOWNLOADER_EMAIL: ${MYJDOWNLOADER_EMAIL:-}
+      MYJDOWNLOADER_PASSWORD: ${MYJDOWNLOADER_PASSWORD:-}
+      MYJDOWNLOADER_DEVICE_NAME: jd-truenas
+    volumes:
+      - ${JD_CONFIG_DIR:-./config/jdownloader}:/config
+      - ${DOWNLOAD_DIR:-./downloads}:/output
+    restart: unless-stopped
+  watch:
+    image: ${WATCH_IMAGE:-localhost/media-watcher:local}
+    user: "568:568"
+    depends_on:
+      - jdownloader
+    environment:
+      TZ: Europe/Berlin
+      AW_ENABLED: "1"
+      BS_ENABLED: "1"
+      JD_API: http://jdownloader:3128
+      JDCTL_SHARED_LOCK: /output/.jdctl.lock
+      JDCTL_SINGLE_ACTIVE: "1"
+      AW_WEB_PORT: "8080"
+      BS_WEB_PORT: "8081"
+      AW_WEB_USER: ${AW_WEB_USER:-aw}
+      AW_WEB_PASSWORD: ${AW_WEB_PASSWORD:?Set AW_WEB_PASSWORD}
+      BS_WEB_USER: ${BS_WEB_USER:-bs}
+      BS_WEB_PASSWORD: ${BS_WEB_PASSWORD:?Set BS_WEB_PASSWORD}
+      AW_MEDIA_DIR: /media/anime
+      BS_MEDIA_DIR: /media/series
+      AW_JELLYFIN_URL: ${JELLYFIN_URL:-}
+      BS_JELLYFIN_URL: ${JELLYFIN_URL:-}
+      AW_JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      BS_JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+    ports:
+      - "${WATCH_BIND_IP:-127.0.0.1}:8080:8080"
+      - "${WATCH_BIND_IP:-127.0.0.1}:8081:8081"
+    volumes:
+      - ${AW_CONFIG_DIR:-./config/aw}:/config/aw
+      - ${BS_CONFIG_DIR:-./config/bs}:/config/bs
+      - ${AW_DATA_DIR_HOST:-./data/aw}:/data/aw
+      - ${BS_DATA_DIR_HOST:-./data/bs}:/data/bs
+      - ${DOWNLOAD_DIR:-./downloads}:/output
+      - ${MEDIA_DIR:-./media}:/media
+    stop_grace_period: 30s
+    restart: unless-stopped

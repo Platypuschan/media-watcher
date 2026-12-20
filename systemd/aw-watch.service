@@ -1,0 +1,8 @@
+[Unit]
+Description=aw-watch: neue Episoden auf aniworld.to prüfen und über jd-add laden
+After=jdownloader.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aw-watch run
