@@ -34,6 +34,15 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue((root / 'README.md').read_text().startswith('# media-watcher'))
         self.assertFalse((root / '.github/workflows/image.yml').exists())
 
+    def test_builds_publish_only_runnable_manifests(self):
+        # GHCR accepted only the ancillary BuildKit provenance manifest while
+        # rejecting the runnable image/index. Keep optional attestations out of
+        # this simple docker-build/push path; test the exact runnable artifact.
+        builds = [line.strip() for line in WORKFLOW.read_text().splitlines()
+                  if line.strip().startswith('docker build ')]
+        self.assertEqual(len(builds), 4)
+        self.assertTrue(all('--provenance=false' in line for line in builds))
+
     def test_actions_are_pinned_and_root_tests_trigger_ci(self):
         text = WORKFLOW.read_text()
         for action in re.findall(r'uses: ([^\s]+)', text):

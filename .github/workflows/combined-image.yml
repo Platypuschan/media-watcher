@@ -67,8 +67,8 @@ jobs:
         run: python combined/sources.py
       - name: Build application and importer (all unit suites included)
         run: |
-          docker build --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
-          docker build --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
+          docker build --provenance=false --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
+          docker build --provenance=false --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
       - name: Exercise actual images and offline migration
         env:
           CONTAINER_ENGINE: docker
@@ -94,8 +94,8 @@ jobs:
           python-version: '3.14'
       - name: Build publication artifacts
         run: |
-          docker build --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
-          docker build --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
+          docker build --provenance=false --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
+          docker build --provenance=false --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
       - name: Exercise exact publication artifacts
         env:
           CONTAINER_ENGINE: docker
