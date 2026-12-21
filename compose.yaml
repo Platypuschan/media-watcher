@@ -1,0 +1,54 @@
+# Normal operation. This file does not run a legacy importer.
+configs:
+  jd-local-api:
+    content: |
+      #!/bin/sh
+      set -eu
+      F=/config/cfg/org.jdownloader.api.RemoteAPIConfig.json
+      [ -s "$$F" ] || echo '{}' > "$$F"
+      jq '. + {deprecatedapienabled: true, deprecatedapilocalhostonly: false, deprecatedapiport: 3128}' "$$F" > "$$F.tmp"
+      mv "$$F.tmp" "$$F"
+services:
+  jdownloader:
+    image: jlesage/jdownloader-2:v26.09.1
+    configs:
+      - source: jd-local-api
+        target: /etc/cont-init.d/56-local-api.sh
+        mode: 0755
+    environment:
+      USER_ID: "568"
+      GROUP_ID: "568"
+      TZ: Europe/Berlin
+      KEEP_APP_RUNNING: "1"
+      MYJDOWNLOADER_EMAIL: ${MYJDOWNLOADER_EMAIL:-}
+      MYJDOWNLOADER_PASSWORD: ${MYJDOWNLOADER_PASSWORD:-}
+      MYJDOWNLOADER_DEVICE_NAME: media-watcher
+    volumes:
+      - ${JD_CONFIG_DIR:-./config/jdownloader}:/config
+      - ${DOWNLOAD_DIR:-./downloads}:/output
+    restart: unless-stopped
+  media-watcher:
+    image: ${WATCH_IMAGE:-localhost/media-watcher:local}
+    user: "568:568"
+    depends_on:
+      - jdownloader
+    environment:
+      TZ: Europe/Berlin
+      MW_DB: /data/media-watcher.db
+      MW_CONFIG: /config/media-watcher.json
+      MW_JD_API: http://jdownloader:3128
+      MW_JD_WEB: http://jdownloader:5800
+      MW_WEB_PORT: "8080"
+      MW_WEB_USER: ${MW_WEB_USER:-media}
+      MW_WEB_PASSWORD: ${MW_WEB_PASSWORD:?Set MW_WEB_PASSWORD}
+      MW_AW_MEDIA_DIR: ${AW_MEDIA_DIR_IN_CONTAINER:-/media/anime}
+      MW_BS_MEDIA_DIR: ${BS_MEDIA_DIR_IN_CONTAINER:-/media/series}
+    ports:
+      - "${WATCH_BIND_IP:-127.0.0.1}:8080:8080"
+    volumes:
+      - ${APP_CONFIG_DIR:-./config/media-watcher}:/config
+      - ${APP_DATA_DIR:-./data/media-watcher}:/data
+      - ${DOWNLOAD_DIR:-./downloads}:/output
+      - ${MEDIA_DIR:-./media}:/media
+    stop_grace_period: 30s
+    restart: unless-stopped

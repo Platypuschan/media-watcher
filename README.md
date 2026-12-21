@@ -1,54 +1,109 @@
 # media-watcher
 
-Aniworld- und Burning-Series-Watcher gemeinsam in einem Container; JDownloader bleibt separat.
-Kanonisches Projekt: [Platypuschan/media-watcher](https://github.com/Platypuschan/media-watcher).
+**Eine Anwendung für Aniworld und Burning Series:** eine SQLite-Datenbank, eine Weboberfläche und gemeinsame
+Job-, Download- und Mediendienste. JDownloader bleibt separat. Projekt:
+[Platypuschan/media-watcher](https://github.com/Platypuschan/media-watcher).
 
-## Enthalten
+## Zwei klar getrennte Images
 
-- AW- und BS-Watcher mit eigenen SQLite-Datenbanken, Konfigurationen und Failover-Zuständen.
-- Zwei Weboberflächen: AW auf8080, BS auf8081, getrennte HTTP-Basic-Anmeldungen und Live-Aktualisierung.
-- Gemeinsame Übergabesicherung am JDownloader; höchstens ein global aktiver Download, keine garantierte Queue-Fairness.
-- Supervisor und Healthcheck für beide Dienste, Nonroot-Betrieb unter UID/GID568.
-- Hosterfehler-Fixes: ausgeschöpfte Folgen freigeben, bestehende Retry-Regeln erhalten, echte Fortschrittsmessung.
+- **media-watcher:** normale Anwendung, ein Webport8080, ein Login, gemeinsame Serien-/Jobübersicht mit
+  Quellenfilter, zentrale Queue und SQL-gespeicherte Fallovers. Enthält keine Legacy-Importfunktion.
+- **media-watcher-importer:** einmaliges Offline-Werkzeug zum Überführen getrennter AW-/BS-Bestände.
+  Alte Datenbanken/Configs/JDCTL-Zustände nur lesend; neue gemeinsame Datenbank als eigene Ausgabe.
+  Keine Netzwerk-/JDownloader-Aufrufe, keine zweite Weboberfläche.
 
-## Bauen
+Die vorherige Zwei-Apps-Verpackung unter `combined/` ist nur noch historische Referenz und Regressionseingang.
+Nicht `combined/Dockerfile` bauen, wenn die neue gemeinsame Anwendung gewünscht ist.
+
+## Beide Images bauen
+
+Vom Root dieses Repositories, mit Podman:
 
 ```sh
-git clone https://github.com/Platypuschan/media-watcher.git
-cd media-watcher
-python combined/sources.py
-podman build --format docker --build-arg REVISION="$(git rev-parse HEAD)" \
-  -f combined/Dockerfile -t localhost/media-watcher:local .
-WATCH_IMAGE=localhost/media-watcher:local CONTAINER_ENGINE=podman python combined/tests/image_smoke.py
+podman build --format docker --target runtime \
+  --build-arg REVISION="$(git rev-parse HEAD)" -t localhost/media-watcher:local .
+podman build --format docker --target importer \
+  --build-arg REVISION="$(git rev-parse HEAD)" -t localhost/media-watcher-importer:local .
+WATCH_IMAGE=localhost/media-watcher:local IMPORTER_IMAGE=localhost/media-watcher-importer:local \
+  CONTAINER_ENGINE=podman python integration/image_acceptance.py
 ```
 
 Mit Docker statt Podman `--format docker` weglassen und `CONTAINER_ENGINE=docker` setzen.
-Docker-Format bei Podman erhalten, sonst kann die HEALTHCHECK-Metadatenkonfiguration verloren gehen.
+Bei Podman das Docker-Format beibehalten, damit HEALTHCHECK nicht verloren geht. Der Build führt die alten
+Provider-Regressionen, die Vorgänger-Verpackungstests und die neue gemeinsame Suite aus. Die Image-Abnahme
+prüft danach den echten Übergang **Legacy-Testdaten → Importer → gemeinsame Anwendung**, nicht nur Mocks.
+Die Tests verwenden ausschließlich Wegwerfdaten/-container, Quellseiten-Fixtures und einen ausdrücklich
+simulierten lokalen JDownloader-HTTP-Empfänger; sie beweisen keine echten Hoster-/Captcha-Downloads.
 
-## Installation und Migration
+## Neuinstallation
 
-[Build, Compose, Konfiguration, Migration und Rollback](combined/README.md) ·
-[Compose-Beispiel](combined/compose.yaml) · [Umgebungsbeispiel](combined/.env.example)
+1. `.env.example` lokal als `.env` übernehmen, Passwort und neue Config-/Daten-/Medienpfade setzen.
+2. Verzeichnisse für UID/GID568 beschreibbar machen. `APP_DATA_DIR` enthält nur den gemeinsamen neuen Bestand.
+3. `docker compose -f compose.yaml up -d` startet die normale Anwendung und JDownloader, **keinen Importer**.
+4. Webport8080 ist im Beispiel nur an127.0.0.1 gebunden. Für LAN-Zugriff `WATCH_BIND_IP` auf die NAS-Adresse
+   setzen oder einen HTTPS-Reverse-Proxy benutzen. Basic-Auth ohne HTTPS nicht öffentlich exponieren.
 
-Bestehende AW-/BS-Daten getrennt unter `/config/{aw,bs}` und `/data/{aw,bs}` einbinden.
-Gespeicherte `db`-Pfade bewusst anpassen, Download-/Medienpfade erhalten und alte Scheduler vorher stoppen.
-Nichts wird automatisch migriert oder überschrieben. Die vorhandenen Einzelprojekte bleiben unabhängig erhalten.
+Eine leere gemeinsame Datenbank wird initialisiert. Eine alte AW-/BS-Datenbank wird nicht automatisch
+umgedeutet oder importiert. Für Bestandsdaten ausschließlich den separaten Importer verwenden.
 
-## CI und Registry
+## Bestehende Daten übernehmen
 
-CI prüft beide Provider-Suiten, Supervisor-/Manifest-/Workflowtests und das tatsächlich gebaute Image.
-Registry-Ziel ist `ghcr.io/platypuschan/media-watcher`. **Nicht automatisch veröffentlicht:** Nur ein
-expliziter Workflow-Aufruf auf `main` mit `publish=true` veröffentlicht das zuvor erneut getestete Image.
-Ein nicht ausgeführter Publish-Job bedeutet, dass der Registry-Tag noch nicht verfügbar sein muss.
-Keine Bereitstellung auf einem NAS durch diese CI.
+[Einmal-Import, Sicherheitsgrenzen und Rollback](docs/IMPORT.md) · [Importer-Compose](compose.import.yaml)
 
-## Herkunft
+Alte Scheduler stoppen, konsistente Backups erstellen, beide Quellen **read-only** und ein **neues**
+Ausgabeverzeichnis an den Importer binden. Danach nur die neue gemeinsame Datenbank mit der normalen
+Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestartet bleiben.
 
-Übernommen aus dem geprüften gemeinsamen AW-Kandidaten
-[`aaa21acef3a89bc22dfefb5edf418ffb995e822b`](https://github.com/Platypuschan/aw-watch/commit/aaa21acef3a89bc22dfefb5edf418ffb995e822b).
-Die exakten Provider-Herkünfte und Dateihashes bleiben in [sources.lock.json](combined/sources.lock.json)
-erhalten: AW8d6d64e und BS9371ebd. Upstream-Adressen darin sind Provenienz, keine veralteten Projektziele.
-Runtime-/Volume-Pfade behalten ihre bisherigen Namen für Kompatibilität; die Anwendung heißt media-watcher.
+## Konfiguration und CLI
 
-Die geerbten Einzelprovider-Dateien und Dokumente sind weiterhin vorhanden, aber das kanonische Produktimage
-wird ausschließlich mit `combined/Dockerfile` und `.github/workflows/combined-image.yml` gebaut.
+- Ein Konfigurationsdokument: `MW_CONFIG`, Standard `/config/media-watcher.json`.
+- Eine gemeinsame DB: `MW_DB`, Standard `/data/media-watcher.db`.
+- Ein Webserver: `MW_WEB_HOST`, `MW_WEB_PORT`, `MW_WEB_USER`, `MW_WEB_PASSWORD`.
+- Gemeinsamer JDownloader: `MW_JD_API`, `MW_JD_WEB`.
+- Quellenbezogene Optionen unter `providers.aw` und `providers.bs`, z.B. Sprachen, Hoster, Medienziele.
+- `MW_QUEUE_INTERVAL`, `MW_SCAN_INTERVAL`, `MW_MEDIA_INTERVAL` steuern Hintergrundarbeit;0 deaktiviert die
+  jeweilige Schleife für Vorabkontrolle. Bereits laufende Downloads im JDownloader werden dadurch nicht gestoppt.
+- Healthchecks unterscheiden Warteintervalle von langen Arbeitsschritten. In der JSON-Hauptkonfiguration
+  begrenzen `queue_task_timeout_seconds` (Standard600), `scan_task_timeout_seconds` und
+  `media_task_timeout_seconds` (je21600) die Frische eines laufenden Arbeitsschritts. Alle Werte müssen
+  endlich und positiv sein. Große Kopien dürfen länger als45s dauern; ein überschrittenes Arbeitsbudget
+  meldet unhealthy, bricht aber keine Kopie ab und startet keinen zweiten Worker. Bei langsamem Storage
+  das Medienbudget bewusst anpassen. Tote Threads werden unabhängig davon sofort als unhealthy erkannt.
+
+```sh
+python -m media_watcher --help
+python -m media_watcher config
+python -m media_watcher serve
+python -m media_watcher health
+```
+
+Provider behalten eigene Quellregeln (u.a. BS-Slug-Großschreibung, Sprachpfade und Specials gegenüber
+Aniworld-Filmen). Gemeinsame Serien-IDs ersetzen quellenübergreifend mehrdeutige Slug-Routen. Der Scheduler
+reserviert Arbeit atomar und speichert Übergabetokens vor externen API-Aufrufen. Eine nach Timeout unklare
+Übergabe muss abgeglichen werden, nicht blind wiederholt; über HTTP gibt es keine verteilte DB-Transaktion.
+Ein Quellen-/Hosterfehler darf Arbeit der anderen Quelle nicht dauerhaft blockieren.
+
+### Unklare Downloadübergabe auflösen
+
+Bei einem HTTP-Timeout kann JDownloader einen Auftrag bereits erhalten haben. Deshalb wird ein Auftrag
+mit Status `submitting` nicht automatisch erneut gesendet, nur weil sein Übergabetoken gerade fehlt.
+Die Queue bietet dafür **Resolve submission** mit Skip oder Retry. Zuerst JDownloader prüfen. Beobachtete
+Token-Links werden vor der Freigabe entfernt und ihre Entfernung bestätigt. Fehlt das Token auch in einem
+frischen Snapshot, ist zusätzlich die ausdrückliche Checkbox zur Aufgabe einer unbeobachteten Übergabe
+nötig. Ohne erreichbaren JDownloader oder bei nicht bestätigter Entfernung bleibt der Platz reserviert.
+Später eintreffende Links aufgegebener Tokens werden bei folgenden Queue-Ticks zur Entfernung vorgemerkt;
+bei JD-Fehlern kann dies verzögert erfolgen. Das ist keine Garantie gegen kurzzeitig verspätete Downloads.
+Ein sicher vor dem ersten `addLinks` verweigerter Verbindungsaufbau wird dagegen ohne erneute Übergabe
+freigegeben. Die alten absoluten Link-/Jobfristen bleiben bestehen und zählen auch verstrichene Pausenzeit.
+
+## CI, Publikation und Herkunft
+
+CI validiert beide Compose-Dateien, baut beide Images und führt die vollständige Offline-/Image-Abnahme aus.
+Nur ein expliziter Workflow auf `main` mit `publish=true` veröffentlicht anschließend die erneut getesteten
+Artefakte nach `ghcr.io/platypuschan/media-watcher` und `ghcr.io/platypuschan/media-watcher-importer`.
+Normale Pushes/PRs veröffentlichen nichts und rollen nichts auf einem NAS aus.
+
+Die Parser und bewährten Download-/Medienregeln stammen aus AW8d6d64e/BS9371ebd. Alte Quellsnapshots unter
+`combined/vendor/`, monolithische Dateien und ihre Tests bleiben als Provenienz/Regressionseingang erhalten,
+werden aber nicht als alte Anwendungen in die neuen Runtime-Images kopiert. `combined/sources.lock.json`
+prüft die unveränderten historischen Eingänge; das neue modulare Produkt hat eigene Tests.
