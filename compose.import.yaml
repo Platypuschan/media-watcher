@@ -1,0 +1,34 @@
+# Run explicitly once, with both old schedulers stopped and the new app stopped.
+# Paths below must contain copied, consistent legacy data/configuration.
+services:
+  importer:
+    image: ${IMPORTER_IMAGE:-localhost/media-watcher-importer:local}
+    user: "568:568"
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,mode=1777
+    volumes:
+      - ${AW_LEGACY_DATA_DIR:?Set AW_LEGACY_DATA_DIR}:/legacy/aw/data:ro
+      - ${BS_LEGACY_DATA_DIR:?Set BS_LEGACY_DATA_DIR}:/legacy/bs/data:ro
+      - ${AW_LEGACY_CONFIG_DIR:?Set AW_LEGACY_CONFIG_DIR}:/legacy/aw/config:ro
+      - ${BS_LEGACY_CONFIG_DIR:?Set BS_LEGACY_CONFIG_DIR}:/legacy/bs/config:ro
+      - ${IMPORT_OUTPUT_DIR:?Set a NEW IMPORT_OUTPUT_DIR}:/out
+    command:
+      - --aw-db
+      - /legacy/aw/data/aw-watch.db
+      - --bs-db
+      - /legacy/bs/data/bs-watch.db
+      - --aw-state
+      - /legacy/aw/data/jdctl-state.json
+      - --bs-state
+      - /legacy/bs/data/jdctl-state.json
+      - --aw-config
+      - /legacy/aw/config/aw-watch.json
+      - --bs-config
+      - /legacy/bs/config/bs-watch.json
+      - --output
+      - /out/media-watcher.db
+      - --report
+      - /out/import-report.json
+    restart: "no"

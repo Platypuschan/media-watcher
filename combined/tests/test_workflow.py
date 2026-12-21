@@ -15,7 +15,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('packages: write', publish)
         self.assertIn('needs: combined', publish)
         self.assertIn("if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'", publish)
-        self.assertIn('python combined/tests/image_smoke.py', publish)
+        self.assertIn('python integration/image_acceptance.py', publish)
+        self.assertIn('--target importer', publish)
+        self.assertIn('--target runtime', publish)
 
     def test_publication_requires_explicit_dispatch(self):
         text = WORKFLOW.read_text()
@@ -24,11 +26,11 @@ class WorkflowTest(unittest.TestCase):
 
     def test_canonical_project_is_media_watcher(self):
         root = WORKFLOW.parents[2]
-        dockerfile = (root / 'combined/Dockerfile').read_text()
+        dockerfile = (root / 'Dockerfile').read_text()
         self.assertIn('org.opencontainers.image.title="media-watcher"', dockerfile)
         self.assertIn('https://github.com/Platypuschan/media-watcher', dockerfile)
-        self.assertIn('/media-watcher"', WORKFLOW.read_text())
-        self.assertIn('localhost/media-watcher:local', (root / 'combined/compose.yaml').read_text())
+        self.assertIn('for NAME in media-watcher media-watcher-importer', WORKFLOW.read_text())
+        self.assertIn('localhost/media-watcher:local', (root / 'compose.yaml').read_text())
         self.assertTrue((root / 'README.md').read_text().startswith('# media-watcher'))
         self.assertFalse((root / '.github/workflows/image.yml').exists())
 

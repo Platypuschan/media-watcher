@@ -1,9 +1,15 @@
-name: Media Watcher image
+name: Media Watcher and offline importer
 on:
   pull_request:
     paths:
-      - 'combined/**'
+      - 'media_watcher/**'
+      - 'legacy_importer/**'
+      - 'integration/**'
+      - 'tests_unified/**'
       - 'tests/**'
+      - 'combined/**'
+      - 'Dockerfile'
+      - 'compose*.yaml'
       - 'aw-watch.py'
       - 'aw-watch-web.py'
       - 'docker/entrypoint.py'
@@ -13,8 +19,14 @@ on:
   push:
     branches: [main]
     paths:
-      - 'combined/**'
+      - 'media_watcher/**'
+      - 'legacy_importer/**'
+      - 'integration/**'
+      - 'tests_unified/**'
       - 'tests/**'
+      - 'combined/**'
+      - 'Dockerfile'
+      - 'compose*.yaml'
       - 'aw-watch.py'
       - 'aw-watch-web.py'
       - 'docker/entrypoint.py'
@@ -24,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Explicitly publish the tested main image to GHCR
+        description: Explicitly publish both tested main images to GHCR
         type: boolean
         required: false
         default: false
@@ -40,23 +52,35 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
-      - name: Validate compose example
+      - name: Validate compose examples
         env:
-          AW_WEB_PASSWORD: ci-fixture-only
-          BS_WEB_PASSWORD: ci-fixture-only
-        run: docker compose -f combined/compose.yaml config -q
-      - name: Verify pinned inputs
+          MW_WEB_PASSWORD: ci-fixture-only
+          AW_LEGACY_DATA_DIR: /tmp/aw-data
+          BS_LEGACY_DATA_DIR: /tmp/bs-data
+          AW_LEGACY_CONFIG_DIR: /tmp/aw-config
+          BS_LEGACY_CONFIG_DIR: /tmp/bs-config
+          IMPORT_OUTPUT_DIR: /tmp/new-output
+        run: |
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.import.yaml config -q
+      - name: Verify legacy regression inputs
         run: python combined/sources.py
-      - name: Build (includes both full provider suites and supervisor tests)
-        run: docker build --build-arg REVISION="$GITHUB_SHA" -f combined/Dockerfile -t localhost/media-watcher:local .
-      - name: Exercise actual image (offline, no real JDownloader)
+      - name: Build application and importer (all unit suites included)
+        run: |
+          docker build --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
+          docker build --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
+      - name: Exercise actual images and offline migration
         env:
           CONTAINER_ENGINE: docker
           WATCH_IMAGE: localhost/media-watcher:local
-        run: python combined/tests/image_smoke.py
+          IMPORTER_IMAGE: localhost/media-watcher-importer:local
+        run: python integration/image_acceptance.py
   publish:
     needs: combined
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name == 'workflow_dispatch' && inputs.publish
+    concurrency:
+      group: publish-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -68,21 +92,25 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.14'
-      # Separate job and runner: rebuild and exercise this exact artifact before publishing.
-      - name: Build publication artifact
-        run: docker build --build-arg REVISION="$GITHUB_SHA" -f combined/Dockerfile -t localhost/media-watcher:local .
-      - name: Exercise publication artifact
+      - name: Build publication artifacts
+        run: |
+          docker build --target runtime --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher:local .
+          docker build --target importer --build-arg REVISION="$GITHUB_SHA" -t localhost/media-watcher-importer:local .
+      - name: Exercise exact publication artifacts
         env:
           CONTAINER_ENGINE: docker
           WATCH_IMAGE: localhost/media-watcher:local
-        run: python combined/tests/image_smoke.py
-      - name: Publish default-branch image
+          IMPORTER_IMAGE: localhost/media-watcher-importer:local
+        run: python integration/image_acceptance.py
+      - name: Publish both images only after acceptance
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/media-watcher"
-          docker tag localhost/media-watcher:local "$IMAGE:main"
-          docker tag localhost/media-watcher:local "$IMAGE:sha-$GITHUB_SHA"
-          docker push "$IMAGE:main"
-          docker push "$IMAGE:sha-$GITHUB_SHA"
+          for NAME in media-watcher media-watcher-importer; do
+            IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$NAME"
+            docker tag "localhost/$NAME:local" "$IMAGE:main"
+            docker tag "localhost/$NAME:local" "$IMAGE:sha-$GITHUB_SHA"
+            docker push "$IMAGE:main"
+            docker push "$IMAGE:sha-$GITHUB_SHA"
+          done
