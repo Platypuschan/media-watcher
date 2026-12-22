@@ -75,6 +75,12 @@ class JDClient:
         links = []
         for item in raw:
             l = dict(item); pkg = byid.get(l.get('packageUUID'),{})
+            # Both native queryLinks endpoints omit requested false booleans.
+            # Preserve explicit true/false; missing enabled is disabled, not busy.
+            for field in ('enabled','finished','running','skipped'):
+                if field in l and type(l[field]) is not bool:
+                    raise ApiError('Invalid JD boolean flag')
+            l.setdefault('enabled',False)
             l['package'] = pkg.get('name',l.get('package'))
             l['saveTo'] = l.get('saveTo') or pkg.get('saveTo')
             l['comment'] = l.get('comment') or pkg.get('comment')

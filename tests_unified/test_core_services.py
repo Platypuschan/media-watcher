@@ -73,6 +73,14 @@ class CoreServicesTest(unittest.TestCase):
         with closing(db.connect(app.db_path)) as c:
             self.assertEqual(c.execute('SELECT problem FROM download_groups').fetchone()[0],'null')
 
+    def test_foreign_enabled_waiting_link_blocks_even_when_controller_idle(self):
+        app=self.app(); app.add_series('aw','same')
+        self.jd.state='IDLE'
+        self.jd.links=[dict(uuid=900,name='Other.Show.mkv',enabled=True)]
+        self.assertEqual(app.tick()['state'],'jd_busy')
+        self.assertEqual(self.jd.adds,0)
+        self.assertEqual(app.list_jobs()[0]['status'],'new')
+
     def test_foreign_running_download_blocks_new_submission(self):
         app=self.app(); app.add_series('aw','same')
         self.jd.links=[dict(uuid=900,name='Other.Show.mkv',enabled=True,running=True)]
