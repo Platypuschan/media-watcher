@@ -15,6 +15,23 @@ class FakeApplication:
         return [s for s in self.series if not provider or s['provider_id'] == provider]
     def list_jobs(self, provider=None, status=None):
         return []
+    def dashboard(self, provider=None, limit=10):
+        return {'activity': [], 'next_jobs': [], 'deferred_count': 0,
+                'workers': {'queue_enabled': True, 'scan_enabled': True, 'media_enabled': True}}
+    def jobs_page(self, provider=None, view='queue', series_id=None, page=1, per_page=50):
+        rows = self.list_jobs(provider=provider)
+        if series_id is not None:
+            rows = [r for r in rows if r.get('series_id') == series_id]
+        if view == 'queue':
+            rows = [r for r in rows if r.get('status') in ('new','queued','submitting') or
+                    (r.get('status') == 'done' and r.get('file') and not r.get('media_file'))]
+        elif view == 'history':
+            rows = [r for r in rows if r.get('status') in ('done','skipped')]
+        elif view == 'errors':
+            rows = [r for r in rows if r.get('status') == 'failed' or r.get('error') or r.get('move_error')]
+        pages = max(1, (len(rows)+per_page-1)//per_page)
+        page = min(page, pages)
+        return dict(items=rows[(page-1)*per_page:page*per_page], total=len(rows), page=page, per_page=per_page, pages=pages)
     def add_series(self, provider, value, **kw):
         self.calls.append(('add', provider, value, kw))
         self.series.append(dict(id=len(self.series)+1, provider_id=provider, title=value, **kw))
@@ -57,10 +74,111 @@ class WebTransportTest(unittest.TestCase):
         token = self.token()
         return self.req('POST', path, urllib.parse.urlencode(dict(values, csrf=token)),
             {'Cookie':'mw_csrf='+token,'Origin':'http://'+self.host,'Content-Type':'application/x-www-form-urlencoded'})
+    def test_queue_describes_downloaded_files_awaiting_move(self):
+        rows = [dict(id=4,provider_id='aw',status='done',series_title='Move me',phase='awaiting_move',file='/fixture/download.mkv')]
+        self.app.list_jobs = lambda **kw: rows
+        status, _, text = self.req('GET','/queue')
+        self.assertEqual(status,200)
+        self.assertIn('Warte auf Medienverschiebung',text)
+        self.assertNotIn('<td>done</td>',text)
+
+    def test_live_updates_are_compact_fragments_not_full_reloads(self):
+        import json
+        _, _, body = self.req('GET','/queue')
+        self.assertNotIn('location.reload',body)
+        self.assertIn('X-MW-Fragment',body)
+        self.assertIn('live-content',body)
+        status, _, fragment = self.req('GET','/queue',headers={'X-MW-Fragment':'1'})
+        self.assertEqual(status,200)
+        self.assertNotIn('<html',fragment)
+        self.assertNotIn('<nav',fragment)
+        self.assertIn('<h1>Queue</h1>',fragment)
+        conn = http.client.HTTPConnection(self.host,timeout=3)
+        try:
+            conn.request('GET','/events?view=queue')
+            response = conn.getresponse()
+            line = response.readline()
+            self.assertLess(len(line),150)
+            self.assertEqual(set(json.loads(line.decode()[6:])),{'revision'})
+        finally: conn.close()
+
+    def test_api_status_is_bounded_and_redacts_dashboard(self):
+        import json
+        self.app.series = [dict(id=i,provider_id='aw',title=f'Show {i}',completed_episodes=11,total_episodes=15) for i in range(1,530)]
+        self.app.list_jobs = lambda **kw: (_ for _ in ()).throw(AssertionError('unbounded job read'))
+        self.app.jobs_page = lambda **kw: dict(items=[dict(id=1,status='queued',phase='waiting',file='SECRET-PATH',url='SECRET-URL')],total=26199,page=1,pages=524,per_page=50)
+        self.app.dashboard = lambda **kw: dict(activity=[dict(kind='moving',series_title='Show',file='SECRET-PATH')],
+            next_jobs=[dict(id=2,series_title='Next',submission_token='SECRET-TOKEN')],deferred_count=0,
+            workers={'queue_enabled':True,'scan_enabled':False,'media_enabled':True})
+        code, _, text = self.req('GET','/api/status')
+        self.assertEqual(code,200)
+        data = json.loads(text)
+        self.assertEqual(len(data['series']),50)
+        self.assertEqual(data['pagination']['jobs']['total'],26199)
+        self.assertEqual(data['jobs'][0].get('phase'),'waiting')
+        self.assertIn('dashboard',data)
+        self.assertNotIn('SECRET',text)
+        self.assertLess(len(text),15000)
+        self.assertEqual(self.req('GET','/api/status?view=evil')[0],400)
+
+    def test_series_detail_uses_bounded_job_query(self):
+        self.app.series = [dict(id=1,provider_id='aw',title='One series',languages=['de'])]
+        self.app.list_jobs = lambda **kw: (_ for _ in ()).throw(AssertionError('unbounded job read'))
+        calls = []
+        def paged(**kwargs):
+            calls.append(kwargs)
+            return dict(items=[],total=1000,page=1,pages=20,per_page=50)
+        self.app.jobs_page = paged
+        self.assertEqual(self.req('GET','/series/1')[0],200)
+        self.assertEqual(calls[-1]['series_id'],1)
+        self.assertEqual(calls[-1]['per_page'],50)
+
+    def test_series_progress_and_pagination(self):
+        self.app.series = [dict(id=i,provider_id='aw',title=f'Show {i}',active=True,
+                                completed_episodes=11,total_episodes=15) for i in range(1,70)]
+        status, _, text = self.req('GET','/series')
+        self.assertEqual(status,200)
+        self.assertIn('11/15',text)
+        self.assertEqual(text.count('<td>11/15</td>'),50)
+        self.assertNotIn('href="/series/51"',text)
+        self.assertIn('href="/series/69"',self.req('GET','/series?page=2')[2])
+
+    def test_queue_excludes_completed_and_bounds_action_forms(self):
+        rows = [dict(id=i, provider_id='aw', status='new', series_title='Open') for i in range(1,106)]
+        rows.append(dict(id=900,provider_id='aw',status='done',series_title='Already finished',media_file='/media/done.mkv'))
+        self.app.list_jobs = lambda **kw: rows
+        status, _, text = self.req('GET','/queue')
+        self.assertEqual(status,200)
+        self.assertNotIn('Already finished',text)
+        self.assertEqual(text.count('<form '),100)
+        self.assertIn('page=2',text)
+        self.assertNotIn('/jobs/51/',text)
+        status, _, text = self.req('GET','/queue?page=3&provider=aw')
+        self.assertEqual(status,200)
+        self.assertIn('/jobs/105/',text)
+        self.assertNotIn('/jobs/1/',text)
+        self.assertIn('provider=aw',text)
+        self.assertEqual(self.req('GET','/queue?page=0')[0],400)
+        self.assertEqual(self.req('GET','/queue?page=wrong')[0],400)
+        self.assertIn('Already finished',self.req('GET','/history')[2])
+
+    def test_status_is_home_with_real_activity_and_next_jobs(self):
+        self.app.dashboard = lambda **kw: dict(activity=[dict(kind='moving',series_title='<Moving>',season=1,episode=2,lang='de')],
+            next_jobs=[dict(id=4,series_title='Next show',season=2,episode=3,lang='de')], deferred_count=2,
+            workers={'queue_enabled':False,'scan_enabled':False,'media_enabled':False})
+        status, _, text = self.req('GET','/')
+        self.assertEqual(status,200)
+        self.assertIn('<h1>Status</h1>',text)
+        self.assertIn('Verschiebe',text)
+        self.assertIn('&lt;Moving&gt;',text)
+        self.assertIn('Next show',text)
+        self.assertIn('deaktiviert',text)
+        self.assertIn('href="/series"',text)
+
     def test_both_provider_add_flow_and_escaped_filtered_overview(self):
         for provider in ('aw','bs'):
             self.assertEqual(self.post('/add', {'provider':provider,'value':'<script>'+provider,'languages':'de,en-sub'})[0],303)
-        status, _, text = self.req('GET','/?provider=bs')
+        status, _, text = self.req('GET','/series?provider=bs')
         self.assertEqual(status,200)
         self.assertIn('&lt;script&gt;bs',text)
         self.assertNotIn('&lt;script&gt;aw',text)
@@ -111,7 +229,11 @@ class WebTransportTest(unittest.TestCase):
         self.assertEqual(self.req('POST','/add','x'*65537,h)[0],413)
         status, _, text = self.req('GET','/api/status?provider=aw')
         self.assertEqual(status,200)
-        self.assertEqual(json.loads(text),{'series':[],'jobs':[]})
+        snapshot = json.loads(text)
+        self.assertEqual(snapshot['series'],[])
+        self.assertEqual(snapshot['jobs'],[])
+        self.assertEqual(snapshot['pagination']['jobs']['per_page'],50)
+        self.assertEqual(snapshot['dashboard']['activity'],[])
         conn = http.client.HTTPConnection(self.host,timeout=3)
         conn.request('GET','/events'); r = conn.getresponse()
         self.assertEqual(r.status,200)

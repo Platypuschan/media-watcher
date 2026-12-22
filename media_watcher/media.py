@@ -139,8 +139,9 @@ def process(app):
                     if len(videos)!=1: continue
                     source = videos[0]
                 dst = target(j,cfg,os.path.splitext(source)[1])
-                if os.path.exists(source): sidecars(source,dst); move_file(source,dst)
-                elif not os.path.isfile(dst): raise OSError('Source media missing')
+                with app._activity('moving',provider_id=provider,job_id=j['id'],series_title=j['series'],season=j['season'],episode=j['episode'],lang=j['lang']):
+                    if os.path.exists(source): sidecars(source,dst); move_file(source,dst)
+                    elif not os.path.isfile(dst): raise OSError('Source media missing')
                 with app.connection() as c, db.transaction(c):
                     changed = c.execute('UPDATE jobs SET file=?,media_file=?,move_error=NULL WHERE id=? AND status=\'done\' AND file=? AND media_file IS NULL',(source,dst,j['id'],j['file'])).rowcount
                     if changed and on: c.execute('INSERT OR IGNORE INTO jellyfin_pending VALUES(?)',(dst,))
@@ -150,7 +151,8 @@ def process(app):
             root = os.path.normpath(cfg['media_dir'])
             with app.connection() as c: paths = [r[0] for r in c.execute('SELECT path FROM jellyfin_pending') if r[0]==root or r[0].startswith(root+'/')]
             if not paths: continue
-            try: notify(paths,cfg)
+            try:
+                with app._activity('notifying',provider_id=provider): notify(paths,cfg)
             except Exception: pass
             else:
                 with app.connection() as c, db.transaction(c): c.executemany('DELETE FROM jellyfin_pending WHERE path=?',[(p,) for p in paths])
