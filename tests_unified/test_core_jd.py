@@ -5,6 +5,7 @@ import threading
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from typing import Any
 
 
 class JDControllerTest(unittest.TestCase):
@@ -27,6 +28,43 @@ class JDControllerTest(unittest.TestCase):
         self.assertEqual(jd.controller_state(),'PAUSE')
         jd.remove_links([{'uuid':1,'_grabber':True},{'uuid':2,'_grabber':False}])
         self.assertEqual(calls,['downloadcontroller/getCurrentState','linkgrabberv2/removeLinks','downloadsV2/removeLinks'])
+
+    def test_requested_flags_preserve_enabled_work_in_both_lists(self):
+        from media_watcher.jd import JDClient
+        rows = [dict(uuid=1),dict(uuid=2,enabled=False),dict(uuid=3,enabled=True),
+                dict(uuid=4,enabled=True,finished=True),dict(uuid=5,enabled=True,running=True)]
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,format,*args): pass
+            def do_GET(self):
+                body = json.dumps({'data':[] if self.path.split('?')[0].endswith('queryPackages') else rows}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        client = JDClient(self.serve(Handler))
+        links = client.snapshot()
+        for grabber in (False,True):
+            byid = {l['uuid']:l for l in links if l['_grabber'] == grabber}
+            self.assertIs(byid[1].get('enabled',True),False)
+            self.assertIs(byid[2]['enabled'],False)
+            self.assertIs(byid[3]['enabled'],True)
+            self.assertIs(byid[4]['finished'],True)
+            self.assertIs(byid[5]['running'],True)
+
+    def test_explicit_malformed_native_boolean_is_rejected(self):
+        from media_watcher.jd import JDClient, ApiError
+        row: dict[str, Any] = {'uuid':900,'enabled':None}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,format,*args): pass
+            def do_GET(self):
+                path = urllib.parse.urlsplit(self.path).path
+                body = json.dumps({'data':[] if path.endswith('queryPackages') else [row]}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        client = JDClient(self.serve(Handler))
+        for field in ('enabled','finished','running','skipped'):
+            for invalid in (None, 'false', 0, []):
+                with self.subTest(field=field,invalid=invalid):
+                    row.clear(); row.update(uuid=900); row[field] = invalid
+                    with self.assertRaises(ApiError): client.snapshot()
 
     def test_connection_refused_on_first_add_request_is_definitively_not_sent(self):
         import socket
@@ -70,6 +108,56 @@ class JDControllerTest(unittest.TestCase):
 
 
 class JDHTTPTest(unittest.TestCase):
+    def test_omitted_download_flags_do_not_block_next_application_job(self):
+        """NAS-shaped omitted flags must not strand the next real SQL job.
+
+        The disabled-link serialization contract is checked separately against
+        native JD; this HTTP fixture preserves its raw omitted fields.
+        """
+        from media_watcher import config
+        from media_watcher.jd import JDClient
+        from media_watcher.services import Application
+        from tests_unified import test_core_services as fixtures
+        state: dict[str, Any] = {'dl':[dict(uuid=900,name='old-disabled.mkv',packageUUID=400)],
+                 'lg':[], 'adds':0, 'package':''}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,format,*args): pass
+            def do_GET(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                path = parsed.path.strip('/')
+                params = [json.loads(urllib.parse.unquote(v)) for v in parsed.query.split('&')] if parsed.query else []
+                result = None
+                if path.endswith('queryPackages'):
+                    result = [dict(uuid=400,name='Old'),dict(uuid=4,name=state['package'])]
+                elif path == 'downloadsV2/queryLinks': result = state['dl']
+                elif path == 'linkgrabberv2/queryLinks': result = state['lg']
+                elif path == 'linkgrabberv2/addLinks':
+                    state['adds'] += 1
+                    opts = params[0]; state['package'] = opts['packageName']
+                    state['lg'] = [dict(uuid=7,packageUUID=4,name='video.mkv',host='host',enabled=True,comment=opts['comment'])]
+                elif path == 'linkgrabberv2/isCollecting': result = False
+                elif path == 'linkgrabberv2/moveToDownloadlist':
+                    state['dl'].extend(state['lg']); state['lg'] = []
+                elif path.endswith('/setEnabled'):
+                    for link in state['dl']+state['lg']:
+                        if link['uuid'] in params[1]: link['enabled'] = params[0]
+                elif path == 'downloadcontroller/getCurrentState': result = 'IDLE'
+                body = json.dumps({'data':result}).encode()
+                self.send_response(200); self.send_header('Content-Length',str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        thread = threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.load({'MW_CONFIG':str(Path(tmp)/'absent'),'MW_DB':str(Path(tmp)/'shared.db')})
+            client = JDClient(f'http://127.0.0.1:{server.server_port}',poll_interval=.01,collect_timeout=1)
+            app = Application(cfg,providers={'aw':fixtures.Provider('aw')},jd=client,clock=lambda:1000)
+            app.add_series('aw','show',start_season=1,start_episode=2)
+            app.tick()
+            self.assertEqual(state['adds'],1)
+            self.assertEqual(app.list_jobs()[0]['status'],'queued')
+            self.assertIn(900,[link['uuid'] for link in state['dl']])
+
     def test_native_add_and_restart_token_reconciliation(self):
         from media_watcher.jd import JDClient
         state={'lg':[],'dl':[],'calls':[]}
