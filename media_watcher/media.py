@@ -18,15 +18,48 @@ def pick_video(links,cfg):
     return max(videos,key=lambda l:l.get('bytesTotal') or 0) if videos else None
 
 
+def completed_path(link):
+    """A finished API flag alone is not proof of an available media file."""
+    name = link.get('name') or ''
+    if link.get('saveTo'):
+        if not name or os.path.basename(name) != name: return None
+        path = os.path.join(link['saveTo'], name)
+    else:
+        path = link.get('file')
+    try:
+        return path if path and os.path.isfile(path) and os.path.getsize(path)>0 else None
+    except OSError:
+        return None
+
+
+def episode_matches(j, link):
+    """Opaque hoster names are allowed; explicit episode numbers must not disagree."""
+    code = r'(?<![a-z0-9])(?:s(\d{1,4})e(\d{1,4})|(\d{1,4})x(\d{1,4}))(?!\d)'
+    pairs = {(int(a or c),int(b or d)) for a,b,c,d in re.findall(code,link.get('name') or '',re.I)}
+    return not pairs or pairs=={(j['season'],j['episode'])}
+
+
 def manual_match(j,l,cfg):
+    """Unowned history needs exact series/episode and explicit language evidence."""
     if not pick_video([l],cfg): return False
     if l.get('package') and l['package']==j['package']: return True
     if j['season']==0: return False
-    norm = lambda s:re.sub('[^a-z0-9]+',' ',(s or '').lower()).strip()
-    hay = norm(l.get('name'))+' '+norm(l.get('package'))
-    code = rf"\b(s0*{j['season']}e0*{j['episode']}|0*{j['season']}x0*{j['episode']})\b"
-    words = [w for w in norm(j['series']).split() if len(w)>=3]
-    return bool(re.search(code,hay)) and bool(words) and sum(w in hay.split() for w in words)>=(len(words)+1)//2
+    compact = lambda s:re.sub('[^a-z0-9]+','',(s or '').lower())
+    identities = {compact(j['series'])}
+    if len(compact(j.get('handle')))>=4: identities.add(compact(j['handle']))
+    code = rf"(?<![a-z0-9])(?:s0*{j['season']}e0*{j['episode']}|0*{j['season']}x0*{j['episode']})(?![0-9])"
+    fields = [l.get('name') or '',l.get('package') or '']
+    same_episode = any(compact(text[:match.start()]) in identities
+                       for text in fields for match in re.finditer(code,text,re.I))
+    if not same_episode: return False
+    # Do not silently adopt a subtitle/different-language or unlabelled file.
+    words = ' '+re.sub('[^a-z0-9]+',' ',' '.join(fields).lower()).strip()+' '
+    labels = {'de':('gerdub','german dubbed','german dub'),
+              'de-sub':('gersub','german subbed','german sub'),
+              'en':('engdub','english dubbed','english dub'),
+              'en-sub':('engsub','english subbed','english sub')}
+    detected = {lang for lang,values in labels.items() if any(' '+v+' ' in words for v in values)}
+    return detected=={j['lang']}
 
 
 def target(j,cfg,ext):

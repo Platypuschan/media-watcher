@@ -308,24 +308,49 @@ class Application:
                     self._adopt(j,found)
                 # A missing token after an ambiguous HTTP result is NOT proof add failed.
                 # Keep durable reservation until observed or an explicit operator decision.
-        from .media import pick_video, manual_match
+        from .media import pick_video, manual_match, completed_path, episode_matches
         for j in self.list_jobs(status='queued'):
             present = [byid[u] for u in json.loads(j['link_uuids'] or '[]') if u in byid]
             cfg = self.get_settings(False)['providers'][j['provider_id']]
             own = {u for item in self.list_jobs() for u in json.loads(item['link_uuids'] or '[]')}
-            done = pick_video([l for l in present if l.get('finished') or l.get('state')=='finished'],cfg)
-            if not done:
-                done = pick_video([l for l in links if (l.get('finished') or l.get('state')=='finished') and l['uuid'] not in own and manual_match(j,l,cfg)],cfg)
+            finished = [l for l in present if l.get('finished') or l.get('state')=='finished']
+            historical = [l for l in links if (l.get('finished') or l.get('state')=='finished')
+                          and l['uuid'] not in own and manual_match(j,l,cfg)]
+            done = pick_video([l for l in finished if completed_path(l) and episode_matches(j,l)],cfg)
+            if not done: done = pick_video([l for l in historical if completed_path(l) and episode_matches(j,l)],cfg)
             if done:
+                path = completed_path(done)
+                if not path: continue
+                with self.connection() as c:
+                    claimed = c.execute('SELECT 1 FROM jobs WHERE id<>? AND (file=? OR media_file=?) LIMIT 1',(j['id'],path,path)).fetchone()
+                if claimed:
+                    with self.connection() as c, db.transaction(c):
+                        c.execute("UPDATE jobs SET error='Finished media file belongs to another job; completion not confirmed' WHERE id=? AND status='queued'",(j['id'],))
+                    continue
                 rest = [l['uuid'] for l in present if l['uuid']!=done['uuid']]
                 if rest: self.jd.remove(rest)
-                import os
-                path = os.path.join(done['saveTo'],done['name']) if done.get('saveTo') else done.get('file')
+                path = completed_path(done)
+                if not path: continue  # File disappeared; never commit an unverified completion.
                 with self.connection() as c, db.transaction(c):
-                    c.execute("UPDATE jobs SET status='done',done_at=?,file=?,error=NULL,stuck_since=NULL WHERE id=? AND status='queued'",(int(self.clock()),path,j['id']))
+                    changed = c.execute("UPDATE jobs SET status='done',done_at=?,file=?,error=NULL,stuck_since=NULL WHERE id=? AND status='queued' AND NOT EXISTS (SELECT 1 FROM jobs other WHERE other.id<>? AND (other.file=? OR other.media_file=?))",(int(self.clock()),path,j['id'],j['id'],path,path)).rowcount
+                    if not changed:
+                        c.execute("UPDATE jobs SET error='Finished media file belongs to another job; completion not confirmed' WHERE id=? AND status='queued'",(j['id'],))
+                continue
+            if pick_video(finished+historical,cfg):
+                # Preserve the reservation and links. Retrying a claimed completion could
+                # download the same content again; explicit operator attention is needed.
+                with self.connection() as c, db.transaction(c):
+                    c.execute("UPDATE jobs SET error='Finished video identity or file cannot be verified; completion not confirmed' WHERE id=? AND status='queued'",(j['id'],))
                 continue
             if not present:
-                self._fail(j,'Links removed from JDownloader',True); continue
+                # During native JD startup the API can answer before its persisted list
+                # is loaded. Absence is not proof of removal; keep ownership/reservation.
+                with self.connection() as c, db.transaction(c):
+                    c.execute("UPDATE jobs SET error='Reserved JD links not observed; awaiting reconciliation' WHERE id=? AND status='queued'",(j['id'],))
+                continue
+            if j['error']=='Reserved JD links not observed; awaiting reconciliation':
+                with self.connection() as c, db.transaction(c):
+                    c.execute("UPDATE jobs SET error=NULL WHERE id=? AND status='queued'",(j['id'],))
             with self.connection() as c:
                 groups = [dict(g) for g in c.execute('SELECT * FROM download_groups WHERE job_id=?',(j['id'],))]
             if not groups:
@@ -365,6 +390,20 @@ class Application:
             candidates = [j for j in candidates if j['lang'] in json.loads(j['languages'])]
             if not candidates: return {'state':'idle'}
             j = select_candidate(candidates,last)
+            from .inventory import lookup_existing
+            cfg = self.get_settings(False)['providers'][j['provider_id']]
+            inventory = lookup_existing(j,cfg)
+            if inventory['state']=='present':
+                path = inventory['path']
+                claimed = c.execute('SELECT 1 FROM jobs WHERE id<>? AND (file=? OR media_file=?) LIMIT 1',(j['id'],path,path)).fetchone()
+                if claimed:
+                    inventory = {'state':'blocked','reason':'file_owned_elsewhere'}
+                else:
+                    c.execute("UPDATE jobs SET status='done',done_at=?,media_file=?,error=NULL,move_error=NULL WHERE id=? AND status='new'",(int(self.clock()),path,j['id']))
+                    return {'state':'existing_media','job_id':j['id']}
+            if inventory['state']=='blocked':
+                c.execute("UPDATE jobs SET status='failed',error=? WHERE id=? AND status='new'",('Library preflight blocked: '+inventory['reason'],j['id']))
+                return {'state':'media_conflict','job_id':j['id']}
             j['submission_token'] = 'mw-'+uuid.uuid4().hex
             j['package'] = f"{j['series']} - S{j['season']:02d}E{j['episode']:02d} [{j['lang']}] [{j['submission_token']}]"
             c.execute("UPDATE jobs SET status='submitting',submission_token=?,package=? WHERE id=?",(j['submission_token'],j['package'],j['id']))

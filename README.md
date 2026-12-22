@@ -75,6 +75,31 @@ Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestarte
   Dashboard-Reads rufen keine externen JD-/Provider-APIs auf. Nur frische JD-Beobachtungen rechtfertigen
   die Anzeige „Download läuft“; unbekannte/veraltete Beobachtungen werden als eingereiht dargestellt.
 
+## Sichere Wiederaufnahme von Downloads
+
+- Vor einer neuen Quellenauflösung/JD-Übergabe wird das konfigurierte Medienziel geprüft.
+  Genau eine vorhandene, nicht leere kanonische Datei mit eindeutiger Serien-, Folgen- und
+  Sprachzuordnung wird ohne neuen Download übernommen. Andere Dateinamen derselben Folge,
+  mehrere Formate, unklare Sprache oder ein nicht erreichbares Medienverzeichnis führen zu
+  einem sichtbaren Fehler statt einer erneuten Übergabe. Die Prüfung ist lesend und auf das
+  erwartete Zielverzeichnis begrenzt; sie ist kein rekursiver Vollabgleich beliebiger Dateinamen.
+  Ohne konfiguriertes Medienziel bleibt reiner Downloadbetrieb möglich.
+- Ein JD-Fertigflag allein reicht nicht für eine neue Abschlussübernahme: Die Videodatei muss
+  vorhanden und nicht leer sein. Widerspricht eine im Dateinamen erkennbare Staffel-/Folgennummer
+  dem Auftrag, bleibt dieser zur Klärung reserviert. Undurchsichtige Hoster-Dateinamen sind für
+  eindeutig eigene Links weiterhin erlaubt.
+- Fremde, nicht bereits einem Auftrag zugeordnete JD-Historie wird nur über ein exakt passendes
+  Paket oder vollständige Serien-/Handle-, Folgen- und Sprachmerkmale berücksichtigt. Gemeinsame
+  Wörter wie „The“ oder „Last“ sind kein Seriennachweis. Ein bereits von einem anderen Job
+  beanspruchter Dateipfad wird nicht erneut als Abschluss übernommen.
+- Antwortet JD nach einem Neustart mit einer noch leeren Downloadliste, bleibt ein vorhandener
+  Queue-Auftrag samt IDs reserviert. Fehlende Links oder nicht nachweisbare fertige Dateien werden
+  sichtbar als Fehler gemeldet, nicht automatisch erneut heruntergeladen. Erscheinen die Links
+  später wieder, wird der bestehende Auftrag weiter verarbeitet. Bei dauerhaft manuell entfernten
+  Links ist eine bewusste Klärung oder das Überspringen des Auftrags nötig.
+- Diese Regeln reparieren keine früher falsch gespeicherten `done`-Einträge rückwirkend.
+  Eine Korrektur solcher Bestandsdaten benötigt eine gesonderte, gesicherte Prüfung.
+
 ## Konfiguration und CLI
 
 - Ein Konfigurationsdokument: `MW_CONFIG`, Standard `/config/media-watcher.json`.
