@@ -54,6 +54,27 @@ Alte Scheduler stoppen, konsistente Backups erstellen, beide Quellen **read-only
 Ausgabeverzeichnis an den Importer binden. Danach nur die neue gemeinsame Datenbank mit der normalen
 Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestartet bleiben.
 
+## Weboberfläche und Fortschritt
+
+- **Status (`/`)** ist die Startseite: tatsächliche aktuelle Arbeit (Quellensuche, Linkauflösung,
+  JD-Übergabe, beobachteter Download/Warten, Medienverschiebung und Jellyfin-Meldung) sowie die nächsten
+  bereiten Downloads nach denselben Auswahlregeln wie der Scheduler. Eine Vorschau reserviert keine Jobs.
+  Deaktivierte Hintergrundschleifen und zurückgestellte Jobs werden ausdrücklich angezeigt.
+- **Series (`/series`)** zeigt `heruntergeladen/passende bekannte Folgen`, z.B. `11/15`. Jede Folge zählt
+  einmal, auch wenn mehrere Sprachversionen vorliegen. Der Nenner berücksichtigt Startposition, Sprachen,
+  ignorierte Folgen und Extras; bereits heruntergeladene Folgen bleiben als Historie enthalten. Pausierte
+  Serien verlieren dadurch ihren Fortschritt nicht. `done` belegt den gespeicherten Downloadstatus, keine
+  neue Dateisystemprüfung; die Medienverschiebung ist ein separater Schritt.
+- **Queue** enthält offene/laufende Aufträge und heruntergeladene Dateien, deren Medienverschiebung noch
+  aussteht. Fertig verarbeitete Folgen gehören in **History** bzw. die Serienansicht, Fehler in **Errors**.
+- Listen und Seriendetails sind auf **50 Einträge pro Seite** begrenzt. `/api/status` enthält weiterhin
+  `series` und `jobs`, jetzt als begrenzte Seiten mit `pagination` und `dashboard`; `page`, `provider`,
+  `view` (`all`, `queue`, `history`, `errors`, `series`) und `series_id` steuern die Auswahl.
+- Live-Events übertragen nur eine kompakte Änderungsrevision. Aktualisiert wird das aktuelle
+  Inhaltsfragment, nicht die gesamte Seite; fokussierte Formulare werden dabei nicht überschrieben.
+  Dashboard-Reads rufen keine externen JD-/Provider-APIs auf. Nur frische JD-Beobachtungen rechtfertigen
+  die Anzeige „Download läuft“; unbekannte/veraltete Beobachtungen werden als eingereiht dargestellt.
+
 ## Konfiguration und CLI
 
 - Ein Konfigurationsdokument: `MW_CONFIG`, Standard `/config/media-watcher.json`.

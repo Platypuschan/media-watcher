@@ -182,8 +182,17 @@ class ImagesTest(unittest.TestCase):
         self.assertEqual(len(status['series']), 2)
         self.assertEqual(self.http(name, auth=False)['status'], 401)
         root = self.http(name)['body']
+        self.assertIn('<h1>Status</h1>', root)
+        self.assertIn('Als Nächstes', root)
+        self.assertNotIn('location.reload', root)
         self.assertIn('Fixture AW', root)
         self.assertIn('Fixture BS', root)
+        series = self.http(name, '/series')['body']
+        self.assertIn('<th>Folgen</th>', series)
+        self.assertIn('Fixture AW', series)
+        self.assertIn('Fixture BS', series)
+        self.assertLessEqual(self.http(name, '/queue')['body'].count('<tr>'), 51)
+        self.assertEqual(self.http(name, '/history')['status'], 200)
         only_aw = self.http(name, '/?provider=aw')['body']
         self.assertIn('Fixture AW', only_aw)
         self.assertNotIn('Fixture BS', only_aw)

@@ -17,6 +17,58 @@ JOB_SQL = '''SELECT j.*, e.url,e.season,e.episode,e.kind,e.title AS ep_title,e.s
  el.path AS language_path FROM jobs j JOIN episodes e ON e.id=j.episode_id
  JOIN series s ON s.id=e.series_id LEFT JOIN episode_langs el ON el.episode_id=e.id AND el.lang=j.lang'''
 
+# Scheduler eligibility shared by _tick and the read models so previews cannot drift from execution.
+# (language preference is applied separately: in Python by _tick, in SQL by LANG_OK for previews)
+SCHEDULABLE = "j.status='new' AND s.active=1 AND e.ignored=0 AND (e.kind='episode' AND e.season>0 OR s.include_extras=1)"
+LANG_OK = "EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(s.languages) THEN s.languages ELSE '[]' END) WHERE value=j.lang)"
+# Episode counts toward a series' progress denominator when the planner would track it (mirrors _plan):
+# not ignored, extras only when enabled, season>0 episodes at/after the start position, and at least
+# one preferred language offered. Episodes already downloaded always count, so history never
+# exceeds the denominator (ignored later, start moved, language preference changed, series paused).
+def series_sql(filtered=False):
+    """One set-based pass (no per-row JSON parsing): preferred languages are expanded once per series."""
+    scope = ' WHERE s.provider_id=?' if filtered else ''
+    return ("WITH sl AS MATERIALIZED (SELECT s.id AS sid,je.value AS lang FROM series s,json_each(CASE WHEN json_valid(s.languages) THEN s.languages ELSE '[]' END) je"
+            +(' WHERE s.provider_id=?' if filtered else '')+"),"
+            " ep AS (SELECT e.series_id,"
+            " EXISTS(SELECT 1 FROM jobs j WHERE j.episode_id=e.id AND +j.status='done') AS done,"
+            " (e.ignored=0 AND (e.kind='episode' AND e.season>0 OR s.include_extras=1)"
+            "  AND (e.season=0 OR e.season>s.start_season OR (e.season=s.start_season AND e.episode>=s.start_episode))"
+            "  AND EXISTS(SELECT 1 FROM episode_langs l JOIN sl ON sl.sid=e.series_id AND sl.lang=l.lang WHERE l.episode_id=e.id)) AS trackable"
+            " FROM episodes e JOIN series s ON s.id=e.series_id"+scope+"),"
+            " agg AS (SELECT series_id,sum(done) AS completed,sum(done OR trackable) AS total FROM ep GROUP BY series_id)"
+            " SELECT s.*,s.slug AS source_slug,COALESCE(agg.completed,0) AS completed_episodes,COALESCE(agg.total,0) AS total_episodes"
+            " FROM series s LEFT JOIN agg ON agg.series_id=s.id"+scope+" ORDER BY s.id")
+ITEM_SQL = '''SELECT j.id,j.episode_id,j.lang,j.status,j.attempts,j.rounds,j.next_try,j.queued_at,j.done_at,
+ (j.error IS NOT NULL) AS has_error,(j.move_error IS NOT NULL) AS has_move_error,(COALESCE(j.file,'')<>'') AS has_file,(COALESCE(j.media_file,'')<>'') AS moved,
+ e.series_id,e.season,e.episode,e.kind,e.title AS episode_title,s.title AS series_title,s.provider_id,s.active
+ FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id'''
+VIEWS = {
+    'queue': ("(j.status IN ('new','submitting','queued') OR (j.status='done' AND COALESCE(j.file,'')<>'' AND COALESCE(j.media_file,'')=''))",
+              "CASE j.status WHEN 'submitting' THEN 0 WHEN 'queued' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,(j.attempts>0 OR j.rounds>0),j.id"),
+    'history': ("j.status='done'",'j.done_at DESC,j.id DESC'),
+    'errors': ("(j.status='failed' OR (j.status IN ('new','submitting','queued') AND j.error IS NOT NULL) OR j.move_error IS NOT NULL)",'j.id DESC'),
+    'series': ('e.series_id=?','e.season,e.episode,j.lang,j.id'),
+    'all': ('1','j.id'),
+}
+MAX_PER_PAGE = 200
+MAX_DASHBOARD = 100
+OBSERVATION_TTL = 120   # seconds a JD observation may vouch for 'downloading'
+MAX_ACTIVITIES = 32
+
+
+def select_candidate(candidates, last):
+    """Scheduler fairness: fresh before retry tier, then prefer a provider other than the last one.
+    `candidates` must be ordered by (retried, id). Pure: the caller owns the provider cursor."""
+    fresh = not (candidates[0]['attempts'] or candidates[0]['rounds'])
+    tier = [j for j in candidates if (not (j['attempts'] or j['rounds']))==fresh]
+    return next((j for j in tier if j['provider_id']!=last),tier[0])
+
+
+def _who(job):
+    return dict(job_id=job['id'],provider_id=job['provider_id'],series_title=job.get('series_title') or job.get('series'),
+                season=job['season'],episode=job['episode'],lang=job['lang'])
+
 
 class Application:
     def __init__(self, config, providers=None, jd=None, clock=None):
@@ -26,6 +78,10 @@ class Application:
         self.providers = providers
         self._tick_lock = threading.Lock()
         self._media_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._activities = {}
+        self._activity_seq = 0
+        self._observed = None
         with self.connection(): pass
         if jd is None:
             from .jd import JDClient
@@ -69,8 +125,11 @@ class Application:
         return get_provider(name,self.get_settings(False)['providers'][name])
 
     def list_series(self, provider=None):
+        """Series rows plus distinct-episode progress computed in one SQL aggregation:
+        completed_episodes = episodes with any 'done' job (languages never double count);
+        total_episodes = trackable episodes (see series_sql) plus already-downloaded ones."""
         with self.connection() as c:
-            rows = c.execute('SELECT *,slug AS source_slug FROM series'+(' WHERE provider_id=?' if provider else '')+' ORDER BY id', (provider,) if provider else ())
+            rows = c.execute(series_sql(bool(provider)),(provider,)*3 if provider else ())
             return [dict(r) for r in rows]
 
     def get_series(self, series_id):
@@ -125,7 +184,8 @@ class Application:
 
     def sync_series(self, series_id):
         s = self.get_series(series_id)
-        payload = self._provider(s['provider_id']).get_series(s['slug'],json.loads(s['languages']))
+        with self._activity('scanning',provider_id=s['provider_id'],series_title=s['title']):
+            payload = self._provider(s['provider_id']).get_series(s['slug'],json.loads(s['languages']))
         with self.connection() as c, db.transaction(c):
             if c.execute('SELECT 1 FROM series WHERE id=?',(series_id,)).fetchone(): self._store(c,series_id,payload,int(self.clock()))
 
@@ -232,7 +292,8 @@ class Application:
 
     def _tick(self):
         try: links = self.jd.snapshot()
-        except Exception: return {'state':'jd_unavailable'}
+        except Exception:
+            self._observe(None); return {'state':'jd_unavailable'}
         links = self._purge_abandoned(links)
         byid = {l['uuid']:l for l in links}
         jobs = self.list_jobs()
@@ -288,7 +349,9 @@ class Application:
                     if not (exhausted and deadline): continue
                 self._fail(j,'All hosters exhausted' if exhausted else 'Job deadline exceeded')
         try: current_links = self.jd.snapshot()
-        except Exception: return {'state':'jd_unavailable'}
+        except Exception:
+            self._observe(None); return {'state':'jd_unavailable'}
+        self._observe(current_links)
         if any(not l.get('finished') and not l.get('skipped') and not l.get('_grabber') and
                (l.get('running') or l.get('state') in ('running','waiting') or
                 (l.get('enabled',True) and not re.search(FAIL_PATTERN,l.get('status') or '',re.I)))
@@ -298,18 +361,17 @@ class Application:
             if c.execute("SELECT 1 FROM jobs WHERE status IN ('queued','submitting') LIMIT 1").fetchone(): return {'state':'active'}
             cursor = c.execute("SELECT value FROM meta WHERE key='scheduler:last_provider'").fetchone()
             last = cursor[0] if cursor else 'bs'
-            candidates = [dict(r) for r in c.execute(JOB_SQL+" WHERE j.status='new' AND j.next_try<=? AND s.active=1 AND e.ignored=0 AND (e.kind='episode' AND e.season>0 OR s.include_extras=1) ORDER BY (j.attempts>0 OR j.rounds>0),j.id",(int(self.clock()),))]
+            candidates = [dict(r) for r in c.execute(JOB_SQL+' WHERE '+SCHEDULABLE+' AND j.next_try<=? ORDER BY (j.attempts>0 OR j.rounds>0),j.id',(int(self.clock()),))]
             candidates = [j for j in candidates if j['lang'] in json.loads(j['languages'])]
             if not candidates: return {'state':'idle'}
-            fresh = not (candidates[0]['attempts'] or candidates[0]['rounds'])
-            tier = [j for j in candidates if (not (j['attempts'] or j['rounds']))==fresh]
-            j = next((j for j in tier if j['provider_id']!=last),tier[0])
+            j = select_candidate(candidates,last)
             j['submission_token'] = 'mw-'+uuid.uuid4().hex
             j['package'] = f"{j['series']} - S{j['season']:02d}E{j['episode']:02d} [{j['lang']}] [{j['submission_token']}]"
             c.execute("UPDATE jobs SET status='submitting',submission_token=?,package=? WHERE id=?",(j['submission_token'],j['package'],j['id']))
             c.execute("INSERT OR REPLACE INTO meta VALUES('scheduler:last_provider',?)",(j['provider_id'],))
         try:
-            candidates = self._provider(j['provider_id']).get_links(j,j['lang'])
+            with self._activity('resolving',**_who(j)):
+                candidates = self._provider(j['provider_id']).get_links(j,j['lang'])
         except Exception:
             self._fail(j,'Source link lookup failed'); return {'state':'source_error'}
         if not candidates:
@@ -324,7 +386,8 @@ class Application:
         from .jd import NotSent
         try:
             if hasattr(self.jd,'host_order'): self.jd.host_order = cfg['host_order']
-            found = self.jd.add([l['url'] for l in candidates],j['package'],j['submission_token'],cfg.get('download_dir'))
+            with self._activity('submitting',**_who(j)):
+                found = self.jd.add([l['url'] for l in candidates],j['package'],j['submission_token'],cfg.get('download_dir'))
             if found: self._adopt(j,found)
             else: self._mark_ambiguous(j)
         except NotSent:
@@ -462,3 +525,106 @@ class Application:
         if not self._media_lock.acquire(False): return
         try: return process(self)
         finally: self._media_lock.release()
+
+    # ---- bounded read models and runtime activity (no JD/provider calls, no full job scans) ----
+
+    @contextmanager
+    def _activity(self, kind, provider_id=None, job_id=None, series_title=None, season=None, episode=None, lang=None):
+        """Record real in-process work for dashboards; always removed in finally (never lies after errors)."""
+        entry = dict(kind=kind,job_id=job_id,provider_id=provider_id,series_title=series_title,season=season,episode=episode,lang=lang)
+        with self._state_lock:
+            self._activity_seq += 1; token = self._activity_seq
+            if len(self._activities) < MAX_ACTIVITIES: self._activities[token] = entry
+        try: yield
+        finally:
+            with self._state_lock: self._activities.pop(token,None)
+
+    def _observe(self, links):
+        """Cache which queued jobs JD was last seen actively downloading. None = unknown (JD unreachable)."""
+        if links is None:
+            with self._state_lock: self._observed = None
+            return
+        with self.connection() as c: queued = [(r['id'],r['link_uuids']) for r in c.execute("SELECT id,link_uuids FROM jobs WHERE status='queued'")]
+        byid = {l['uuid']:l for l in links}; jobs = {}
+        for job_id,raw in queued:
+            present = [byid[u] for u in json.loads(raw or '[]') if u in byid]
+            if not present: continue
+            running = any(not l.get('finished') and not l.get('skipped') and not l.get('_grabber') and l.get('enabled',True) and
+                          (l.get('running') or l.get('state')=='running') for l in present)
+            jobs[job_id] = 'downloading' if running else 'waiting'
+        with self._state_lock: self._observed = {'at':self.clock(),'jobs':jobs}
+
+    def _observations(self):
+        with self._state_lock: obs = self._observed
+        return obs['jobs'] if obs and 0 <= self.clock()-obs['at'] <= OBSERVATION_TTL else {}
+
+    def _public(self, row, obs=None, moving=()):
+        now = int(self.clock()); st = row['status']
+        if st == 'new': phase = 'paused' if not row['active'] else 'deferred' if row['next_try'] > now else 'ready'
+        elif st == 'submitting': phase = 'submitting'
+        elif st == 'queued': phase = (obs or {}).get(row['id'],'queued')
+        elif st == 'done':
+            phase = ('moved' if row['moved'] else 'moving' if row['id'] in moving else 'move_failed' if row['has_move_error']
+                     else 'awaiting_move' if row['has_file'] else 'done')
+        else: phase = st
+        item = {k:row[k] for k in ('id','episode_id','series_id','provider_id','series_title','season','episode','kind','lang','status',
+                                   'attempts','rounds','next_try','queued_at','done_at')}
+        item.update(title=row['series_title'],episode_title=row['episode_title'],phase=phase,moved=bool(row['moved']),
+                    error='Dependency/action error' if row['has_error'] or row['has_move_error'] else None)
+        return item
+
+    def jobs_page(self, provider=None, view='queue', series_id=None, page=1, per_page=50):
+        """One bounded page of sanitized jobs. Views: queue (not-terminal jobs plus downloaded files still awaiting
+        the media move), history (done), errors (failed, retrying with an error, move failures), series, all."""
+        if view not in VIEWS: raise ValueError('Unknown view')
+        if provider not in (None,'aw','bs'): raise ValueError('Unknown provider')
+        if view == 'series' and series_id is None: raise ValueError('series view needs series_id')
+        if isinstance(per_page,bool) or not isinstance(per_page,int) or per_page < 1: raise ValueError('Invalid page size')
+        per_page = min(per_page,MAX_PER_PAGE)
+        where,order = VIEWS[view]; args = [series_id] if view == 'series' else []
+        if provider: where += ' AND s.provider_id=?'; args.append(provider)
+        if view != 'series' and series_id is not None: where += ' AND e.series_id=?'; args.append(series_id)
+        with self.connection() as c:
+            total = c.execute('SELECT count(*) FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id WHERE '+where,args).fetchone()[0]
+            pages = max(1,-(-total//per_page)); page = min(max(1,int(page)),pages)
+            rows = c.execute(ITEM_SQL+' WHERE '+where+' ORDER BY '+order+' LIMIT ? OFFSET ?',[*args,per_page,(page-1)*per_page]).fetchall()
+        obs = self._observations(); moving = self._moving_ids()
+        return {'items':[self._public(r,obs,moving) for r in rows],'total':total,'page':page,'per_page':per_page,'pages':pages}
+
+    def _moving_ids(self):
+        with self._state_lock: return {a['job_id'] for a in self._activities.values() if a['kind']=='moving'}
+
+    def dashboard(self, provider=None, limit=10):
+        """Read-only status snapshot: real current activity, the next scheduler picks and worker switches.
+        Next jobs replay the scheduler's own selection (select_candidate, same eligibility SQL) on a bounded set:
+        the first `limit` ready jobs per provider and tier. With a provider filter the order is that provider's own
+        order (fresh before retry, by id). The provider cursor is read, never written."""
+        if provider not in (None,'aw','bs'): raise ValueError('Unknown provider')
+        if isinstance(limit,bool) or not isinstance(limit,int) or limit < 0: raise ValueError('Invalid limit')
+        limit = min(limit,MAX_DASHBOARD); now = int(self.clock())
+        pf = ' AND s.provider_id=?' if provider else ''; pa = [provider] if provider else []
+        with self.connection() as c:
+            queued = c.execute(ITEM_SQL+" WHERE j.status='queued'"+pf+' ORDER BY j.queued_at,j.id LIMIT ?',[*pa,MAX_ACTIVITIES]).fetchall()
+            deferred = c.execute('SELECT count(*) FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id WHERE '+
+                                 SCHEDULABLE+' AND '+LANG_OK+' AND j.next_try>?'+pf,[now,*pa]).fetchone()[0]
+            cursor = c.execute("SELECT value FROM meta WHERE key='scheduler:last_provider'").fetchone()
+            pool = []
+            if limit:
+                providers = [provider] if provider else [r[0] for r in c.execute('SELECT id FROM providers ORDER BY id')]
+                for p in providers:
+                    for retried in (0,1):
+                        pool += [dict(r) for r in c.execute(ITEM_SQL+' WHERE '+SCHEDULABLE+' AND '+LANG_OK+' AND j.next_try<=? AND s.provider_id=? AND '
+                                 '(j.attempts>0 OR j.rounds>0)=? ORDER BY j.id LIMIT ?',(now,p,retried,limit))]
+        pool.sort(key=lambda j:(bool(j['attempts'] or j['rounds']),j['id']))
+        last = cursor[0] if cursor else 'bs'; picks = []
+        while pool and len(picks) < limit:
+            j = select_candidate(pool,last); pool.remove(j); picks.append(j); last = j['provider_id']
+        obs = self._observations()
+        with self._state_lock: explicit = [dict(a) for a in self._activities.values()]
+        if provider: explicit = [a for a in explicit if a['provider_id'] in (None,provider)]
+        rank = {'moving':0,'resolving':0,'submitting':0,'scanning':0,'notifying':0,'downloading':1,'waiting':2,'queued':3}
+        passive = [dict(kind=obs.get(r['id'],'queued'),**{k:v for k,v in _who(dict(r)).items()}) for r in queued]
+        activity = sorted(explicit,key=lambda a:rank[a['kind']])+sorted(passive,key=lambda a:rank[a['kind']])
+        cfg = self.config
+        return {'activity':activity,'next_jobs':[self._public(j,obs) for j in picks],'deferred_count':deferred,
+                'workers':{'queue_enabled':bool(cfg.get('queue_interval')),'scan_enabled':bool(cfg.get('scan_interval')),'media_enabled':bool(cfg.get('media_interval'))}}
