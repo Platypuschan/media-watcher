@@ -202,7 +202,9 @@ class DashboardTest(ViewsBase):
     def test_finished_job_leaves_activity(self):
         self.add('aw', 'x', [ep(1, 1)])
         self.app.tick(); self.app.tick()
-        self.jd.links[0].update(finished=True, running=False)
+        link=self.jd.links[0]
+        (Path(self.tmp.name)/str(link['name'])).write_bytes(b'finished video fixture')
+        link.update(finished=True, running=False, saveTo=self.tmp.name)
         self.app.tick()
         self.assertEqual(self.app.dashboard()['activity'], [])
 
@@ -319,7 +321,10 @@ class DashboardTest(ViewsBase):
         for _ in range(30):
             r = self.app.tick()
             if r.get('state') == 'submitted':
-                order.append(r['job_id']); self.jd.links[0].update(finished=True, running=False)
+                order.append(r['job_id'])
+                name=f"owned-fixture-{r['job_id']}.mkv"
+                (Path(self.tmp.name)/name).write_bytes(b'finished scheduler fixture')
+                self.jd.links[0].update(name=name, finished=True, running=False, saveTo=self.tmp.name)
             elif r.get('state') == 'idle': break
         return order
 

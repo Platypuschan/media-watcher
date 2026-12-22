@@ -82,6 +82,11 @@ class ImagesTest(unittest.TestCase):
         return engine(*args, *extra, check=check)
 
     def start_app(self, run_workers=False, db_name='media-watcher.db'):
+        # The configured provider roots model mounted libraries, not missing mounts.
+        for provider in ('aw','bs'):
+            root=self.media/provider
+            root.mkdir(mode=0o777,exist_ok=True)
+            root.chmod(0o777)
         settings = {'db': '/data/' + db_name, 'jd_api': 'http://127.0.0.1:19090', 'jd_web': '',
                     'queue_interval': 1 if run_workers else 0, 'scan_interval': 0,
                     'media_interval': 1 if run_workers else 0,
@@ -270,6 +275,28 @@ class ImagesTest(unittest.TestCase):
         self.assertEqual(self.sql('SELECT status FROM jobs WHERE id=1')[0]['status'], 'skipped')
         self.assertEqual(len(self.sql("SELECT * FROM meta WHERE key='abandoned_token:mw-acceptance-abandoned'")), 1)
 
+    def test_unavailable_library_does_not_submit_downloads(self):
+        create_sources(self.sources)
+        self.import_sources()
+        name=self.start_app(run_workers=True)
+        self.wait_status(name)
+        for provider in ('aw','bs'):
+            (self.media/provider).rmdir()
+        pages=self.root/'pages.json'
+        pages.write_text(json.dumps(fixture_pages()))
+        engine('cp',HERE/'fake_jd.py',name+':/run/media-watcher/fake_jd.py')
+        engine('cp',pages,name+':/run/media-watcher/pages.json')
+        engine('exec','-d',name,'python','/run/media-watcher/fake_jd.py','--pages','/run/media-watcher/pages.json')
+        end=time.monotonic()+15
+        blocked=set()
+        while time.monotonic()<end:
+            blocked={r['provider_id'] for r in self.sql("SELECT s.provider_id FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id WHERE j.status='failed' AND j.error='Library preflight blocked: library_unavailable'")}
+            if blocked=={'aw','bs'}: break
+            time.sleep(.2)
+        self.assertEqual(blocked,{'aw','bs'})
+        state=json.loads(self.http(name,'/__state',port=19090)['body'])
+        self.assertEqual([call for call in state['calls'] if call['path']=='linkgrabberv2/addLinks'],[])
+
     def test_shared_queue_recovers_imported_failures_without_duplicate_submissions(self):
         create_sources(self.sources)
         self.import_sources()
@@ -291,7 +318,7 @@ class ImagesTest(unittest.TestCase):
                 queued = fresh[0]
                 break
             time.sleep(.2)
-        self.assertIsNotNone(queued, engine('logs', name, check=False).stdout)
+        self.assertIsNotNone(queued, str([(j['id'],j['status'],j['error']) for j in self.sql('SELECT id,status,error FROM jobs')])+'\n'+engine('logs', name, check=False).stdout)
         assert queued is not None
         ids = queued['link_uuids']
         ids = json.loads(ids) if isinstance(ids, str) else ids
