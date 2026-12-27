@@ -239,6 +239,28 @@ class CoreServicesTest(unittest.TestCase):
         self.now+=181; app.tick()
         self.assertFalse(first['enabled']); self.assertTrue(second['enabled'])
 
+    def _plugin_defect_falls_back(self,text):
+        # Observed on the NAS: after the only enabled link hit PLUGIN_DEFECT, JD stopped its
+        # controller and reported this exact text. Without recognising it, the stall timer was
+        # reset on every tick and the job hung until max_job_minutes.
+        app,first,second=self._waiting_with_fallback()
+        first.update(status=text,running=False); self.jd.state='STOPPED'
+        app.tick()
+        self.assertFalse(first['enabled']); self.assertTrue(second['enabled'])
+
+    def test_jd_plugin_defect_status_falls_back_even_when_controller_stopped_itself(self):
+        self._plugin_defect_falls_back('Try restarting this link (plugin outdated?)')
+
+    def test_jd_plugin_outdated_status_falls_back(self): self._plugin_defect_falls_back('Plugin outdated')
+
+    def test_jd_plugin_defect_text_falls_back(self): self._plugin_defect_falls_back('Plugin defect')
+
+    def test_unrelated_status_text_is_not_treated_as_failure(self):
+        app,first,second=self._waiting_with_fallback()
+        first.update(status='Restarting in 5 seconds',running=False)
+        app.tick()
+        self.assertTrue(first['enabled']); self.assertFalse(second['enabled'])
+
     def _ambiguous_two_providers(self,applied):
         app=self.app(); app.add_series('aw','same'); app.add_series('bs','same')
         if applied: self.jd.ambiguous=True

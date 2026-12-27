@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from . import config as configuration
 from . import db
 
-FAIL_PATTERN = r'not found|offline|plugin (defect|out of date)|defekt|nicht gefunden|nicht verfügbar|failed|fehlgeschlagen|fatal|crc|checksum|hash|abgelehnt|unavailable|unknown error'
+FAIL_PATTERN = r'not found|offline|plugin (defect|out ?of ?date|outdated)|try restarting this link|defekt|nicht gefunden|nicht verfügbar|failed|fehlgeschlagen|fatal|crc|checksum|hash|abgelehnt|unavailable|unknown error'
 PROBLEM_PATTERN = r'problem|temporar|try again|retry|too many|limit reached|timeout|timed out|unreachable'
 
 JOB_SQL = '''SELECT j.*, e.url,e.season,e.episode,e.kind,e.title AS ep_title,e.series_id,
