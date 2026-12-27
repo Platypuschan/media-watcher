@@ -156,6 +156,26 @@ class ApiWriteTest(ApiTest):
         self.assertIn('Source website', doc['error'])
         self.assertNotIn('SECRET', json.dumps(doc))
 
+    def test_api_key_as_bearer_token(self):
+        key = 'k' * 40
+        self.server.config.update(web_api_key=key)
+        good = {'Authorization': 'Bearer ' + key}
+        self.assertEqual(self.req('GET', '/api/v1/series', headers=good)[0], 200)
+        self.assertEqual(self.req('POST', '/api/v1/jobs/1/retry', {}, good)[0], 200)
+        for bad in ({}, {'Authorization': 'Bearer ' + key[:-1]}, {'Authorization': 'Bearer \xe4'}, {'Authorization': key},
+                    {'Authorization': 'Basic ' + base64.b64encode(b':').decode()}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.req('GET', '/api/v1/series', headers=bad)[0], 401)
+        # Only the key configured: the HTML UI, its forms and the JD proxy must not be an open back door.
+        self.server.config['jd_web'] = 'http://127.0.0.1:1'
+        for path in ('/', '/settings', '/csrf', '/jd/', '/events', '/healthz'):
+            self.assertEqual(self.req('GET', path)[0], 401, path)
+        self.assertEqual(self.req('POST', '/jobs/1/retry', 'csrf=x', {'Content-Type': 'application/x-www-form-urlencoded'})[0], 401)
+        self.server.config.update(web_user='u', web_password='p')
+        basic = {'Authorization': 'Basic ' + base64.b64encode(b'u:p').decode()}
+        self.assertEqual(self.req('GET', '/api/v1/series', headers=basic)[0], 200)
+        self.assertEqual(self.req('GET', '/api/v1/series', headers=good)[0], 200)
+
     def test_basic_auth_protects_the_api(self):
         self.server.config.update(web_user='u', web_password='p')
         self.assertEqual(self.req('GET', '/api/v1/series')[0], 401)
@@ -182,6 +202,16 @@ class WebUiSwitchTest(ApiTest):
 class WebUiConfigTest(unittest.TestCase):
     def load(self, env):
         return config.load(dict(env, MW_CONFIG='/nonexistent/media-watcher.json'))
+
+    def test_api_key_from_environment_is_validated_and_redacted(self):
+        self.assertEqual(self.load({})['web_api_key'], '')
+        key = 'a1' * 20
+        cfg = self.load({'MW_API_KEY': key})
+        self.assertEqual(cfg['web_api_key'], key)
+        self.assertNotIn(key, json.dumps(config.redact(cfg)))
+        for bad in ('HIER-API-KEY-EINTRAGEN', 'short', 'x' * 20 + ' ' + 'y' * 20, '\xe4' * 40):
+            with self.assertRaises(ValueError):
+                self.load({'MW_API_KEY': bad})
 
     def test_default_on_and_env_switch(self):
         self.assertTrue(self.load({})['web_ui'])

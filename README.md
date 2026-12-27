@@ -37,7 +37,7 @@ simulierten lokalen JDownloader-HTTP-Empfänger; sie beweisen keine echten Hoste
 
 ## Neuinstallation
 
-1. `.env.example` lokal als `.env` übernehmen, Passwort und neue Config-/Daten-/Medienpfade setzen.
+1. `MW_API_KEY` in `compose.yaml` eintragen. `.env.example` lokal als `.env` übernehmen, optional Passwort und neue Config-/Daten-/Medienpfade setzen.
 2. Verzeichnisse für UID/GID568 beschreibbar machen. `APP_DATA_DIR` enthält nur den gemeinsamen neuen Bestand.
 3. `docker compose -f compose.yaml up -d` startet die normale Anwendung und JDownloader, **keinen Importer**.
 4. Webport8080 ist im Beispiel nur an127.0.0.1 gebunden. Für LAN-Zugriff `WATCH_BIND_IP` auf die NAS-Adresse
@@ -104,7 +104,10 @@ Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestarte
 
 - Ein Konfigurationsdokument: `MW_CONFIG`, Standard `/config/media-watcher.json`.
 - Eine gemeinsame DB: `MW_DB`, Standard `/data/media-watcher.db`.
-- Ein Webserver: `MW_WEB_HOST`, `MW_WEB_PORT`, `MW_WEB_USER`, `MW_WEB_PASSWORD`.
+- Ein Webserver: `MW_WEB_HOST`, `MW_WEB_PORT`, `MW_WEB_USER`, `MW_WEB_PASSWORD`, `MW_API_KEY`.
+- `MW_API_KEY` (mindestens 32 Zeichen) wird direkt im Stack eingetragen und als `Authorization: Bearer <Key>`
+  gesendet. Ist nur der Key gesetzt, ist die HTML-Oberfläche gesperrt; Benutzer/Passwort öffnen sie als Fallback.
+  Ohne Key und ohne Benutzer ist alles offen.
 - `MW_WEB_UI=0` schaltet die eingebaute HTML-Oberfläche (Seiten, Live-Stream, JDownloader-Proxy) ab; die
   [JSON-API `/api/v1`](docs/API.md) für das Organizr-Plugin sowie `/healthz` und `/api/status` bleiben aktiv.
 - Gemeinsamer JDownloader: `MW_JD_API`, `MW_JD_WEB`.

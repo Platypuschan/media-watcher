@@ -66,7 +66,7 @@ Defaults: db `/data/media-watcher.db`, jd_api `http://jdownloader:3128`, jd_web 
 host `0.0.0.0`, port 8080, web_user/password empty (both or neither), queue_interval 15,
 scan_interval 21600, media_interval 15, runtime_dir `/run/media-watcher`, providers dict `aw`/`bs`.
 Environment overrides: MW_DB, MW_JD_API, MW_JD_WEB, MW_WEB_HOST, MW_WEB_PORT, MW_WEB_USER,
-MW_WEB_PASSWORD, MW_WEB_UI (0/1, Standard 1: HTML-Oberfläche an/aus; API bleibt), MW_QUEUE_INTERVAL, MW_SCAN_INTERVAL, MW_MEDIA_INTERVAL, MW_RUNTIME_DIR,
+MW_WEB_PASSWORD, MW_API_KEY (Bearer, mind. 32 Zeichen, leer = aus), MW_WEB_UI (0/1, Standard 1: HTML-Oberfläche an/aus; API bleibt), MW_QUEUE_INTERVAL, MW_SCAN_INTERVAL, MW_MEDIA_INTERVAL, MW_RUNTIME_DIR,
 MW_AW_MEDIA_DIR, MW_BS_MEDIA_DIR. Provider settings include base_url, languages, host_order,
 request_delay, media_dir, retry_minutes, max_attempts, max_rounds, defer_hours, max_job_minutes,
 problem_minutes/stall_minutes/max_link_minutes, failed_grace_minutes, video_extensions.

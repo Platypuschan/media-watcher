@@ -3,7 +3,8 @@
 Dient dem Organizr-Plugin (und jedem anderen Client) als Schnittstelle. Die eingebaute HTML-Oberfläche ist nur
 Fallback und mit `MW_WEB_UI=0` abschaltbar; die API und `/healthz`, `/api/status` bleiben dann aktiv.
 
-Authentifizierung: dieselbe Basic-Auth wie die Weboberfläche (`MW_WEB_USER`/`MW_WEB_PASSWORD`).
+Authentifizierung: `Authorization: Bearer <MW_API_KEY>`; alternativ die Basic-Auth der Weboberfläche
+(`MW_WEB_USER`/`MW_WEB_PASSWORD`), falls gesetzt.
 Antworten sind JSON; Fehler sind `{"error": "..."}` ohne interne Details (400 ungültig, 403 fremder Origin,
 404 unbekannt, 413 Body zu groß, 415 kein JSON, 503 Dienstfehler).
 

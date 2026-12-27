@@ -11,6 +11,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .config import check_api_key
 from .api import ApiMixin, SAFE_SETTINGS  # noqa: F401  (SAFE_SETTINGS re-exported)
 
 MAX_BODY = 65536
@@ -128,10 +129,16 @@ class Handler(ApiMixin, BaseHTTPRequestHandler):
 
     def authorized(self):
         cfg = self.server.config
-        if not cfg.get('web_user'):
+        key = cfg.get('web_api_key')
+        if not cfg.get('web_user') and not key:
             return True
         try:
             scheme, token = self.headers.get('Authorization','').split(' ',1)
+            # Header values are latin-1 in http.server; compare bytes so non-ASCII input cannot raise.
+            if key and scheme == 'Bearer' and hmac.compare_digest(token.encode('latin-1'),key.encode()):
+                return True
+            if not cfg.get('web_user'):
+                raise ValueError('only the API key is configured')
             decoded = base64.b64decode(token, validate=True).decode('utf-8') if scheme == 'Basic' else ''
             expected = cfg['web_user']+':'+cfg['web_password']
             if hmac.compare_digest(decoded.encode(),expected.encode()):
@@ -645,6 +652,7 @@ class Server(ThreadingHTTPServer):
 def create_server(app, config, stop_event=None):
     if bool(config.get('web_user')) != bool(config.get('web_password')):
         raise ValueError('web authentication requires both user and password')
+    check_api_key(config.get('web_api_key',''))
     server = Server((config.get('host','0.0.0.0'),int(config.get('port',8080))),Handler)
     server.daemon_threads = True
     server.events_limit = threading.BoundedSemaphore(16)

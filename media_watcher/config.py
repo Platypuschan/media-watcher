@@ -13,13 +13,19 @@ PROVIDER_DEFAULTS = dict(languages=['de','de-sub'], host_order=[], request_delay
     jellyfin_url=None, jellyfin_api_key=None, jellyfin_media_dir=None,
     jellyfin_settle_seconds=90, jellyfin_max_wait_minutes=30)
 DEFAULTS = dict(db='/data/media-watcher.db', jd_api='http://jdownloader:3128', jd_web='http://jdownloader:5800',
-    host='0.0.0.0',port=8080,web_user='',web_password='',queue_interval=15,scan_interval=21600,
+    host='0.0.0.0',port=8080,web_user='',web_password='',web_api_key='',queue_interval=15,scan_interval=21600,
     media_interval=15,runtime_dir='/run/media-watcher', queue_task_timeout_seconds=600,
     scan_task_timeout_seconds=21600, media_task_timeout_seconds=21600)
 PROVIDER_KEYS = set(PROVIDER_DEFAULTS) | {'base_url','user_agent'}
-GLOBAL_KEYS = {'jd_api','jd_web','web_user','web_password','queue_interval','scan_interval','media_interval',
+GLOBAL_KEYS = {'jd_api','jd_web','web_user','web_password','web_api_key','queue_interval','scan_interval','media_interval',
                'jellyfin_url','jellyfin_api_key','jellyfin_media_dir','jellyfin_settle_seconds','jellyfin_max_wait_minutes'}
-SECRETS = {'web_password','jellyfin_api_key','password','api_key','token'}
+SECRETS = {'web_password','web_api_key','jellyfin_api_key','password','api_key','token'}
+
+
+def check_api_key(key):
+    """Empty means disabled. A set key must be long and header-safe; a leftover placeholder must not work."""
+    if key and (len(key) < 32 or not all('!' <= ch <= '~' for ch in key)):
+        raise ValueError('MW_API_KEY must be at least 32 printable ASCII characters without spaces')
 
 
 def validate(values, provider=False, administrative=True):
@@ -69,7 +75,7 @@ def load(env=None):
         validate(values,provider=True)
         cfg['providers'][provider].update(values)
         explicit[provider].extend(values)
-    mapping = {'DB':'db','JD_API':'jd_api','JD_WEB':'jd_web','WEB_HOST':'host','WEB_PORT':'port','WEB_USER':'web_user','WEB_PASSWORD':'web_password','QUEUE_INTERVAL':'queue_interval','SCAN_INTERVAL':'scan_interval','MEDIA_INTERVAL':'media_interval','RUNTIME_DIR':'runtime_dir'}
+    mapping = {'DB':'db','JD_API':'jd_api','JD_WEB':'jd_web','WEB_HOST':'host','WEB_PORT':'port','WEB_USER':'web_user','WEB_PASSWORD':'web_password','API_KEY':'web_api_key','QUEUE_INTERVAL':'queue_interval','SCAN_INTERVAL':'scan_interval','MEDIA_INTERVAL':'media_interval','RUNTIME_DIR':'runtime_dir'}
     for suffix,key in mapping.items():
         if 'MW_'+suffix in env:
             value = env['MW_'+suffix]
@@ -88,6 +94,7 @@ def load(env=None):
     validate({k:v for k,v in cfg.items() if k in DEFAULTS},administrative=False)
     if bool(cfg['web_user']) != bool(cfg['web_password']):
         raise ValueError('Both web credentials are required')
+    check_api_key(cfg['web_api_key'])
     cfg['_explicit'] = explicit
     return cfg
 
