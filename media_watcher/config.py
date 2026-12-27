@@ -75,6 +75,12 @@ def load(env=None):
             value = env['MW_'+suffix]
             cfg[key] = int(value) if isinstance(DEFAULTS[key],int) else value
             explicit['global'].append(key)
+    if 'MW_WEB_UI' in env:
+        if env['MW_WEB_UI'].strip().lower() not in ('0','1','true','false','yes','no','on','off'):
+            raise ValueError('MW_WEB_UI must be a boolean')
+        cfg['web_ui'] = env['MW_WEB_UI'].strip().lower() in ('1','true','yes','on')
+    else:
+        cfg['web_ui'] = True
     for p in ('aw','bs'):
         if 'MW_'+p.upper()+'_MEDIA_DIR' in env:
             cfg['providers'][p]['media_dir'] = env['MW_'+p.upper()+'_MEDIA_DIR']

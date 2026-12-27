@@ -105,6 +105,8 @@ Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestarte
 - Ein Konfigurationsdokument: `MW_CONFIG`, Standard `/config/media-watcher.json`.
 - Eine gemeinsame DB: `MW_DB`, Standard `/data/media-watcher.db`.
 - Ein Webserver: `MW_WEB_HOST`, `MW_WEB_PORT`, `MW_WEB_USER`, `MW_WEB_PASSWORD`.
+- `MW_WEB_UI=0` schaltet die eingebaute HTML-Oberfläche (Seiten, Live-Stream, JDownloader-Proxy) ab; die
+  [JSON-API `/api/v1`](docs/API.md) für das Organizr-Plugin sowie `/healthz` und `/api/status` bleiben aktiv.
 - Gemeinsamer JDownloader: `MW_JD_API`, `MW_JD_WEB`.
 - Quellenbezogene Optionen unter `providers.aw` und `providers.bs`, z.B. Sprachen, Hoster, Medienziele.
 - `MW_QUEUE_INTERVAL`, `MW_SCAN_INTERVAL`, `MW_MEDIA_INTERVAL` steuern Hintergrundarbeit;0 deaktiviert die
