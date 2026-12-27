@@ -11,16 +11,10 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .config import check_api_key
+from .api import ApiMixin, SAFE_SETTINGS  # noqa: F401  (SAFE_SETTINGS re-exported)
+
 MAX_BODY = 65536
-# Deliberately narrower than Application's administrative settings allowlist.
-SAFE_SETTINGS = {
-    'global': {'queue_interval': float, 'scan_interval': float, 'media_interval': float},
-    'provider': {'languages': list, 'host_order': list,
-                 'request_delay': float, 'retry_minutes': float, 'max_attempts': int,
-                 'max_rounds': int, 'defer_hours': float, 'max_job_minutes': float,
-                 'problem_minutes': float, 'stall_minutes': float, 'max_link_minutes': float,
-                 'failed_grace_minutes': float},
-}
 
 
 LIVE_SCRIPT = r"""<script>
@@ -97,8 +91,11 @@ def esc(value):
     return html.escape(str(value if value is not None else ''), quote=True)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(ApiMixin, BaseHTTPRequestHandler):
     server_version = 'media-watcher'
+
+    def ui_enabled(self):
+        return bool(self.server.config.get('web_ui', True))
 
     def log_message(self, *args):
         pass  # URLs and user-controlled errors must not leak credentials.
@@ -132,10 +129,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def authorized(self):
         cfg = self.server.config
-        if not cfg.get('web_user'):
+        key = cfg.get('web_api_key')
+        if not cfg.get('web_user') and not key:
             return True
         try:
             scheme, token = self.headers.get('Authorization','').split(' ',1)
+            # Header values are latin-1 in http.server; compare bytes so non-ASCII input cannot raise.
+            if key and scheme == 'Bearer' and hmac.compare_digest(token.encode('latin-1'),key.encode()):
+                return True
+            if not cfg.get('web_user'):
+                raise ValueError('only the API key is configured')
             decoded = base64.b64decode(token, validate=True).decode('utf-8') if scheme == 'Basic' else ''
             expected = cfg['web_user']+':'+cfg['web_password']
             if hmac.compare_digest(decoded.encode(),expected.encode()):
@@ -491,13 +494,17 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         try:
             query = urllib.parse.parse_qs(parsed.query,max_num_fields=100)
-            if parsed.path == '/csrf':
-                return self.send(json.dumps({'token':self.page_token}),content_type='application/json')
             if parsed.path == '/healthz':
                 document = self.health()
                 return self.send(json.dumps(document),200 if document['healthy'] else 503,content_type='application/json')
             if parsed.path == '/api/status':
                 return self.send(json.dumps(self.status(query)),content_type='application/json')
+            if parsed.path.startswith('/api/v1/'):
+                return self.api_dispatch('GET',parsed.path,query)
+            if not self.ui_enabled():
+                return self.send('Not found',404)
+            if parsed.path == '/csrf':
+                return self.send(json.dumps({'token':self.page_token}),content_type='application/json')
             if parsed.path == '/events':
                 return self.events(query)
             body = self.render(parsed.path, query)
@@ -528,6 +535,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.proxy_request() or not self.authorized():
             return
+        path_only = urllib.parse.urlsplit(self.path).path
+        if path_only.startswith('/api/v1/'):
+            return self.api_dispatch('POST',path_only)
+        if not self.ui_enabled():
+            return self.send('Not found',404)
         if not self.same_origin():
             return self.send('Cross-origin request rejected',403)
         try:
@@ -638,6 +650,7 @@ class Server(ThreadingHTTPServer):
 def create_server(app, config, stop_event=None):
     if bool(config.get('web_user')) != bool(config.get('web_password')):
         raise ValueError('web authentication requires both user and password')
+    check_api_key(config.get('web_api_key',''))
     server = Server((config.get('host','0.0.0.0'),int(config.get('port',8080))),Handler)
     server.daemon_threads = True
     server.events_limit = threading.BoundedSemaphore(16)

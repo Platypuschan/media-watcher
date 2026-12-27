@@ -39,8 +39,12 @@ services:
       MW_JD_API: http://jdownloader:3128
       MW_JD_WEB: http://jdownloader:5800
       MW_WEB_PORT: "8080"
-      MW_WEB_USER: ${MW_WEB_USER:-media}
-      MW_WEB_PASSWORD: ${MW_WEB_PASSWORD:?Set MW_WEB_PASSWORD}
+      # API-Key direkt hier eintragen (mindestens 32 Zeichen, ohne Leerzeichen); denselben Wert im Organizr-Plugin
+      # hinterlegen. Der Platzhalter ist absichtlich zu kurz: der Container startet damit nicht.
+      MW_API_KEY: "HIER-API-KEY-EINTRAGEN"
+      # Nur für die eingebaute Weboberfläche (Fallback) nötig; beide leer = Oberfläche gesperrt.
+      MW_WEB_USER: ${MW_WEB_USER:-}
+      MW_WEB_PASSWORD: ${MW_WEB_PASSWORD:-}
       MW_AW_MEDIA_DIR: ${AW_MEDIA_DIR_IN_CONTAINER:-/media/anime}
       MW_BS_MEDIA_DIR: ${BS_MEDIA_DIR_IN_CONTAINER:-/media/series}
     ports:
