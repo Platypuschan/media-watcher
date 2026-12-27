@@ -421,8 +421,6 @@ class Handler(ApiMixin, BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if not (parsed.path == '/jd' or parsed.path.startswith('/jd/')):
             return False
-        if not self.ui_enabled():
-            self.send('Not found',404); return True
         target_url = self.server.config.get('jd_web')
         if not target_url:
             self.send('JDownloader proxy disabled',404); return True

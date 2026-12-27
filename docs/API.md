@@ -1,7 +1,8 @@
 # JSON-API `/api/v1`
 
 Dient dem Organizr-Plugin (und jedem anderen Client) als Schnittstelle. Die eingebaute HTML-Oberfläche ist nur
-Fallback und mit `MW_WEB_UI=0` abschaltbar; die API und `/healthz`, `/api/status` bleiben dann aktiv.
+Fallback und mit `MW_WEB_UI=0` abschaltbar; die API, `/healthz`, `/api/status` und der
+JDownloader-Proxy `/jd` (leeres `MW_JD_WEB` schaltet ihn ab) bleiben dann aktiv.
 
 Authentifizierung: `Authorization: Bearer <MW_API_KEY>`; alternativ die Basic-Auth der Weboberfläche
 (`MW_WEB_USER`/`MW_WEB_PASSWORD`), falls gesetzt.

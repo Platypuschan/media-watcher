@@ -188,8 +188,15 @@ class ApiWriteTest(ApiTest):
 class WebUiSwitchTest(ApiTest):
     web_ui = False
 
-    def test_html_ui_events_csrf_forms_and_jd_are_off_but_api_and_health_stay(self):
-        for path in ('/', '/status', '/series', '/queue', '/add', '/settings', '/events', '/csrf', '/jd/', '/jd'):
+    def test_jd_proxy_is_independent_of_the_ui_switch_but_needs_the_key(self):
+        self.server.config.update(jd_web='http://127.0.0.1:1', web_api_key='k' * 40)
+        self.assertEqual(self.req('GET', '/jd/')[0], 401)
+        self.assertEqual(self.req('GET', '/jd/', headers={'Authorization': 'Bearer ' + 'k' * 40})[0], 502)
+        self.server.config['jd_web'] = ''
+        self.assertEqual(self.req('GET', '/jd/', headers={'Authorization': 'Bearer ' + 'k' * 40})[0], 404)
+
+    def test_html_ui_events_csrf_forms_are_off_but_api_and_health_stay(self):
+        for path in ('/', '/status', '/series', '/queue', '/add', '/settings', '/events', '/csrf'):
             with self.subTest(path=path):
                 self.assertEqual(self.req('GET', path)[0], 404)
         self.assertEqual(self.req('POST', '/jobs/1/retry', 'csrf=x', {'Content-Type': 'application/x-www-form-urlencoded'})[0], 404)

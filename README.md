@@ -108,7 +108,10 @@ Anwendung betreiben. Der Importer muss nicht dauerhaft installiert oder gestarte
 - `MW_API_KEY` (mindestens 32 Zeichen) wird direkt im Stack eingetragen und als `Authorization: Bearer <Key>`
   gesendet. Ist nur der Key gesetzt, ist die HTML-Oberfläche gesperrt; Benutzer/Passwort öffnen sie als Fallback.
   Ohne Key und ohne Benutzer ist alles offen.
-- `MW_WEB_UI=0` schaltet die eingebaute HTML-Oberfläche (Seiten, Live-Stream, JDownloader-Proxy) ab; die
+- JDownloader-Anzeige in Organizr ohne zweite Anmeldung (NethServer 8): `deploy/ns8-jd-route.py <organizr-host>
+  <media-watcher-url> <lan-netz>` auf dem Knoten ausführen und im Plugin „JDownloader-Anzeige“ auf `/jd/` setzen.
+- `MW_WEB_UI=0` schaltet die eingebaute HTML-Oberfläche (Seiten, Live-Stream) ab; der JDownloader-Proxy `/jd` (abschaltbar mit
+  leerem `MW_JD_WEB`), die
   [JSON-API `/api/v1`](docs/API.md) für das Organizr-Plugin sowie `/healthz` und `/api/status` bleiben aktiv.
 - Gemeinsamer JDownloader: `MW_JD_API`, `MW_JD_WEB`.
 - Quellenbezogene Optionen unter `providers.aw` und `providers.bs`, z.B. Sprachen, Hoster, Medienziele.
