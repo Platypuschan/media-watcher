@@ -147,6 +147,15 @@ class ApiWriteTest(ApiTest):
         self.app.remove_series = refuse
         self.assertEqual(self.req('POST', '/api/v1/series/1/remove', {})[0], 400)
 
+    def test_source_website_failure_is_named_without_details(self):
+        from media_watcher.providers.http import FetchError
+        def missing(*a, **kw): raise FetchError('website request failed: HTTP 404 https://SECRET.example')
+        self.app.add_series = missing
+        code, doc = self.req('POST', '/api/v1/series', {'provider': 'aw', 'value': 'nope'})
+        self.assertEqual(code, 502)
+        self.assertIn('Source website', doc['error'])
+        self.assertNotIn('SECRET', json.dumps(doc))
+
     def test_basic_auth_protects_the_api(self):
         self.server.config.update(web_user='u', web_password='p')
         self.assertEqual(self.req('GET', '/api/v1/series')[0], 401)

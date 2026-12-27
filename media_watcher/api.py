@@ -10,6 +10,8 @@ import math
 import re
 import urllib.parse
 
+from .providers.http import FetchError
+
 MAX_BODY = 65536
 PER_PAGE_MAX = 200
 # Deliberately narrower than Application's administrative settings allowlist.
@@ -229,6 +231,8 @@ class ApiMixin:
             return self.api_post(path)
         except ApiError as error:
             self.api_error(error.code, error.message)
+        except FetchError:
+            self.api_error(502, 'Source website request failed (series not found or site unavailable)')
         except (KeyError, StopIteration):
             self.api_error(404, 'Not found')
         except (ValueError, UnicodeError):
