@@ -6,6 +6,13 @@ Usage: ns8-jd-route.py <organizr-host> <media-watcher-url> <lan-cidr> [--remove]
 
 Traefik asks Organizr whether the visitor is logged in (forwardAuth, group 1 = admins/co-admins) and only then
 adds the media-watcher API key. Nothing else needs a password.
+
+The route shares its host name with Organizr. It is therefore created
+- as an automatic route (user_created false): the cluster-admin UI then offers no "Delete". Deleting there would
+  purge the Let's Encrypt certificate of the whole host, Organizr included;
+- without its own certificate request: Traefik serves the certificate of the Organizr route, and switching
+  certificates on this route can never purge it.
+NethServer restores only manual routes from backups, so run this script again after a restore or a move.
 """
 import getpass
 import json
@@ -50,9 +57,11 @@ def main():
         sys.exit('Der Key muss mindestens 32 Zeichen ohne Leerzeichen haben. Nichts geändert.')
     auth = organizr['url'].rstrip('/') + '/api/v2/auth?group=1'
     try:
+        # Start clean (an older manual flag would survive set-route). No certificate cleanup: see above.
+        api(module, 'delete-route', {'instance': NAME})
         api(module, 'set-route', {
-            'instance': NAME, 'url': backend, 'host': host, 'path': '/jd', 'user_created': True,
-            'lets_encrypt': organizr.get('lets_encrypt', False), 'http2https': organizr.get('http2https', True),
+            'instance': NAME, 'url': backend, 'host': host, 'path': '/jd', 'user_created': False,
+            'lets_encrypt': False, 'http2https': organizr.get('http2https', True),
             'ip_allowlist': [lan], 'forward_auth': {'address': auth},
             'headers': {'request': {'Authorization': 'Bearer ' + key}},
         })
