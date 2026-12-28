@@ -67,6 +67,10 @@ VIEWS = {
     'all': ('1','j.id'),
 }
 MAX_PER_PAGE = 200
+TOKEN_PATTERN = re.compile(r'mw-[0-9a-f]{32}')
+# JDownloader may deliver further mirrors long after the first ones (observed up to ~100 s).
+LATE_LINK_GRACE = 180
+MAX_STALE_REMOVALS = 200
 MAX_DASHBOARD = 100
 OBSERVATION_TTL = 120   # seconds a JD observation may vouch for 'downloading'
 MAX_ACTIVITIES = 32
@@ -337,7 +341,7 @@ class Application:
         try: links = self.jd.snapshot()
         except Exception:
             self._observe(None); return {'state':'jd_unavailable'}
-        links = self._purge_abandoned(links)
+        links = self._purge_stale_grabber(self._purge_abandoned(links))
         byid = {l['uuid']:l for l in links}
         jobs = self.list_jobs()
         for j in jobs:
@@ -353,6 +357,8 @@ class Application:
                 # Keep durable reservation until observed or an explicit operator decision.
         from .media import pick_video, manual_match, completed_path, episode_matches
         for j in self.list_jobs(status='queued'):
+            self._adopt_late(j,links)
+            byid = {l['uuid']:l for l in links}
             present = [byid[u] for u in json.loads(j['link_uuids'] or '[]') if u in byid]
             cfg = self.get_settings(False)['providers'][j['provider_id']]
             own = {u for item in self.list_jobs() for u in json.loads(item['link_uuids'] or '[]')}
@@ -411,6 +417,7 @@ class Application:
             elif j['stuck_since'] is not None:
                 with self.connection() as c, db.transaction(c): c.execute('UPDATE jobs SET stuck_since=NULL WHERE id=?',(j['id'],))
             deadline = cfg['max_job_minutes'] and j['queued_at'] is not None and self.clock()-j['queued_at']>cfg['max_job_minutes']*60
+            if exhausted and not deadline and self._mirrors_outstanding(j): continue
             if exhausted or deadline:
                 try: self.jd.remove([l['uuid'] for l in present])
                 except Exception:
@@ -466,6 +473,8 @@ class Application:
             start = (j['attempts']*n)%len(candidates)
             candidates = (candidates[start:]+candidates[:start])[:n]
         from .jd import NotSent
+        with self.connection() as c, db.transaction(c):
+            c.execute("INSERT OR REPLACE INTO meta VALUES('submitted_links',?)",(json.dumps([j['submission_token'],len(candidates)]),))
         try:
             if hasattr(self.jd,'host_order'): self.jd.host_order = cfg['host_order']
             with self._activity('submitting',**_who(j)):
@@ -536,6 +545,63 @@ class Application:
         except Exception: pass
         ids = {l['uuid'] for l in stale}
         return [l for l in links if l['uuid'] not in ids]
+
+    def _purge_stale_grabber(self,links):
+        """Remove own mirrors still sitting in the linkgrabber after their attempt ended. Only tokens this
+        database issued itself; the running submission and everything added by the user stay."""
+        grabbed = [l for l in links if l.get('_grabber')]
+        if not grabbed: return links
+        with self.connection() as c:
+            known = {r[0] for r in c.execute("SELECT group_key FROM download_groups WHERE group_key LIKE 'mw-%'")}
+            active = {r[0] for r in c.execute("SELECT submission_token FROM jobs WHERE status IN ('submitting','queued') AND submission_token IS NOT NULL")}
+        stale = []
+        for l in grabbed:
+            tokens = set(TOKEN_PATTERN.findall(str(l.get('package') or '')+' '+str(l.get('comment') or '')))
+            if tokens and tokens <= known and not tokens & active: stale.append(l)
+        stale = stale[:MAX_STALE_REMOVALS]
+        if not stale: return links
+        try: self._remove_links(stale)
+        except Exception: return links
+        ids = {l['uuid'] for l in stale}
+        return [l for l in links if l['uuid'] not in ids]
+
+    def _adopt_late(self,j,links):
+        """Add mirrors that arrived after adoption to the job as further fallbacks."""
+        from .jd import auxiliary
+        token = j['submission_token']
+        if not token: return
+        known = set(json.loads(j['link_uuids'] or '[]'))
+        late = [l for l in self._token_links(links,token)
+                if l.get('_grabber') and l['uuid'] not in known and l.get('host')!='linkcrawlerretry']
+        if not late: return
+        with self.connection() as c:
+            group = c.execute('SELECT id FROM download_groups WHERE job_id=? AND group_key=?',(j['id'],token)).fetchone()
+        if group is None: return
+        order = [h.lower() for h in self.get_settings(False)['providers'][j['provider_id']]['host_order']]
+        late.sort(key=lambda l:next((i for i,h in enumerate(order) if h in (l.get('host') or '').lower()),len(order)))
+        try: self.jd.park(late)
+        except Exception: return  # still in the linkgrabber: next tick tries again
+        uuids = json.loads(j['link_uuids'] or '[]')+[l['uuid'] for l in late]
+        with self.connection() as c, db.transaction(c):
+            priority = c.execute('SELECT coalesce(max(priority),-1) FROM download_links WHERE group_id=?',(group['id'],)).fetchone()[0]
+            for l in late:
+                priority += 1
+                c.execute('INSERT OR IGNORE INTO download_links(uuid,group_id,name,url,host,lang,priority,extra) VALUES(?,?,?,?,?,?,?,?)',
+                          (l['uuid'],group['id'],l.get('name'),l.get('url'),l.get('host'),j['lang'],priority,json.dumps({'auxiliary':auxiliary(l)})))
+            c.execute('UPDATE download_groups SET exhausted=0,exhausted_by_error=0 WHERE id=?',(group['id'],))
+            c.execute("UPDATE jobs SET link_uuids=? WHERE id=? AND status='queued'",(json.dumps(uuids),j['id']))
+        j['link_uuids'] = json.dumps(uuids)
+        for l in late: l.update(_grabber=False,enabled=auxiliary(l))
+
+    def _mirrors_outstanding(self,j):
+        """Fewer video links than submitted hoster pages, and the submission is still young."""
+        if j['queued_at'] is None or self.clock()-j['queued_at']>LATE_LINK_GRACE: return False
+        with self.connection() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='submitted_links'").fetchone()
+            token,expected = json.loads(row[0]) if row else (None,0)
+            if token is None or token!=j['submission_token']: return False
+            rows = c.execute('SELECT l.extra FROM download_links l JOIN download_groups g ON g.id=l.group_id WHERE g.job_id=? AND g.group_key=?',(j['id'],token)).fetchall()
+        return sum(not json.loads(r['extra'] or '{}').get('auxiliary') for r in rows) < expected
 
     def _controller_running(self):
         """True only when JD's global controller is known to be RUNNING. Clients without the

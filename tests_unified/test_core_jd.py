@@ -29,6 +29,19 @@ class JDControllerTest(unittest.TestCase):
         jd.remove_links([{'uuid':1,'_grabber':True},{'uuid':2,'_grabber':False}])
         self.assertEqual(calls,['downloadcontroller/getCurrentState','linkgrabberv2/removeLinks','downloadsV2/removeLinks'])
 
+    def test_park_moves_late_mirrors_to_the_download_list_without_starting_them(self):
+        from media_watcher.jd import JDClient
+        calls=[]
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*a): pass
+            def do_GET(self):
+                url=urllib.parse.urlsplit(self.path); calls.append((url.path.strip('/'),urllib.parse.unquote(url.query)))
+                body=b'{"data":null}'
+                self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        JDClient(self.serve(Handler)).park([{'uuid':1,'name':'a.mp4'},{'uuid':2,'name':'a.srt'}])
+        self.assertEqual(calls,[('linkgrabberv2/setEnabled','false&[1,2]&[]'),('linkgrabberv2/setEnabled','true&[2]&[]'),
+                                ('linkgrabberv2/moveToDownloadlist','[1,2]&[]')])
+
     def test_requested_flags_preserve_enabled_work_in_both_lists(self):
         from media_watcher.jd import JDClient
         rows = [dict(uuid=1),dict(uuid=2,enabled=False),dict(uuid=3,enabled=True),
