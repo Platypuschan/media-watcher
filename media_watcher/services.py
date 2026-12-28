@@ -43,11 +43,21 @@ ITEM_SQL = '''SELECT j.id,j.episode_id,j.lang,j.status,j.attempts,j.rounds,j.nex
  (j.error IS NOT NULL) AS has_error,(j.move_error IS NOT NULL) AS has_move_error,(COALESCE(j.file,'')<>'') AS has_file,(COALESCE(j.media_file,'')<>'') AS moved,
  e.series_id,e.season,e.episode,e.kind,e.title AS episode_title,s.title AS series_title,s.provider_id,s.active
  FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id'''
+# One definition of "has an error": it drives the errors view, the series state and the bulk retry.
+ERROR_SQL = "(j.status='failed' OR (j.status IN ('new','submitting','queued') AND j.error IS NOT NULL) OR j.move_error IS NOT NULL)"
+# An episode is complete as soon as any language is downloaded (same counting as the series progress).
+INCOMPLETE_SQL = "NOT EXISTS(SELECT 1 FROM jobs d WHERE d.episode_id=j.episode_id AND d.status='done' AND d.move_error IS NULL)"
+EPISODE_STATES = {
+    'all': None,
+    'hide_complete': '(' + INCOMPLETE_SQL + ' OR ' + ERROR_SQL + ')',
+    'errors': ERROR_SQL,
+    'open': "j.status IN ('new','submitting','queued') AND j.error IS NULL AND " + INCOMPLETE_SQL,
+}
 VIEWS = {
     'queue': ("(j.status IN ('new','submitting','queued') OR (j.status='done' AND COALESCE(j.file,'')<>'' AND COALESCE(j.media_file,'')=''))",
               "CASE j.status WHEN 'submitting' THEN 0 WHEN 'queued' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,(j.attempts>0 OR j.rounds>0),j.id"),
     'history': ("j.status='done'",'j.done_at DESC,j.id DESC'),
-    'errors': ("(j.status='failed' OR (j.status IN ('new','submitting','queued') AND j.error IS NOT NULL) OR j.move_error IS NOT NULL)",'j.id DESC'),
+    'errors': (ERROR_SQL,'j.id DESC'),
     'series': ('e.series_id=?','e.season,e.episode,j.lang,j.id'),
     'all': ('1','j.id'),
 }
@@ -130,7 +140,21 @@ class Application:
         total_episodes = trackable episodes (see series_sql) plus already-downloaded ones."""
         with self.connection() as c:
             rows = c.execute(series_sql(bool(provider)),(provider,)*3 if provider else ())
-            return [dict(r) for r in rows]
+            result = [dict(r) for r in rows]
+            failed = self._failed_episodes(c)
+        for row in result: row['failed_episodes'] = failed.get(row['id'],0)
+        return result
+
+    def _failed_episodes(self, c, series_id=None):
+        scope,args = (' AND e.series_id=?',[series_id]) if series_id is not None else ('',[])
+        return dict(c.execute('SELECT e.series_id,count(DISTINCT j.episode_id) FROM jobs j JOIN episodes e ON e.id=j.episode_id WHERE '
+                              +ERROR_SQL+scope+' GROUP BY e.series_id',args).fetchall())
+
+    def series_progress(self, series_id):
+        """The list row of one series (progress and failed episodes)."""
+        row = next((r for r in self.list_series() if r['id']==series_id),None)
+        if row is None: raise KeyError(series_id)
+        return row
 
     def get_series(self, series_id):
         with self.connection() as c:
@@ -215,6 +239,15 @@ class Application:
             if not j: raise KeyError(job_id)
             if j['status'] in ('queued','submitting'): raise ValueError('Active job must be reconciled or skipped first')
             c.execute("UPDATE jobs SET status='new',attempts=0,rounds=0,next_try=0,error=NULL,submission_token=NULL,link_uuids=NULL WHERE id=?",(job_id,))
+
+    def retry_failed(self, series_id):
+        """Retry every failed or waiting-after-error download of one series. Running jobs are left alone,
+        skipped ones stay skipped, and finished files whose move failed are not downloaded again."""
+        with self.connection() as c, db.transaction(c):
+            if not c.execute('SELECT 1 FROM series WHERE id=?',(series_id,)).fetchone(): raise KeyError(series_id)
+            return c.execute("UPDATE jobs SET status='new',attempts=0,rounds=0,next_try=0,error=NULL,submission_token=NULL,link_uuids=NULL "
+                             "WHERE (status='failed' OR (status='new' AND error IS NOT NULL)) "
+                             "AND episode_id IN (SELECT id FROM episodes WHERE series_id=?)",(series_id,)).rowcount
 
     def skip_job(self, job_id):
         j = next((j for j in self.list_jobs() if j['id']==job_id),None)
@@ -612,10 +645,11 @@ class Application:
                     error='Dependency/action error' if row['has_error'] or row['has_move_error'] else None)
         return item
 
-    def jobs_page(self, provider=None, view='queue', series_id=None, page=1, per_page=50):
+    def jobs_page(self, provider=None, view='queue', series_id=None, page=1, per_page=50, state='all'):
         """One bounded page of sanitized jobs. Views: queue (not-terminal jobs plus downloaded files still awaiting
         the media move), history (done), errors (failed, retrying with an error, move failures), series, all."""
         if view not in VIEWS: raise ValueError('Unknown view')
+        if state not in EPISODE_STATES: raise ValueError('Unknown episode filter')
         if provider not in (None,'aw','bs'): raise ValueError('Unknown provider')
         if view == 'series' and series_id is None: raise ValueError('series view needs series_id')
         if isinstance(per_page,bool) or not isinstance(per_page,int) or per_page < 1: raise ValueError('Invalid page size')
@@ -623,6 +657,7 @@ class Application:
         where,order = VIEWS[view]; args = [series_id] if view == 'series' else []
         if provider: where += ' AND s.provider_id=?'; args.append(provider)
         if view != 'series' and series_id is not None: where += ' AND e.series_id=?'; args.append(series_id)
+        if EPISODE_STATES[state]: where += ' AND ' + EPISODE_STATES[state]
         with self.connection() as c:
             total = c.execute('SELECT count(*) FROM jobs j JOIN episodes e ON e.id=j.episode_id JOIN series s ON s.id=e.series_id WHERE '+where,args).fetchone()[0]
             pages = max(1,-(-total//per_page)); page = min(max(1,int(page)),pages)

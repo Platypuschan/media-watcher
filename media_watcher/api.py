@@ -26,10 +26,12 @@ SAFE_SETTINGS = {
 SERIES_PREFERENCES = {'languages': list, 'handle': str, 'include_extras': bool, 'active': bool,
                       'start_season': int, 'start_episode': int}
 SERIES_FIELDS = {'id', 'provider_id', 'slug', 'title', 'languages', 'handle', 'include_extras', 'start_season',
-                 'start_episode', 'active', 'last_full_sync', 'completed_episodes', 'total_episodes'}
+                 'start_episode', 'active', 'last_full_sync', 'completed_episodes', 'total_episodes', 'failed_episodes', 'state'}
 JOB_FIELDS = {'id', 'episode_id', 'series_id', 'provider_id', 'season', 'episode', 'lang', 'status', 'attempts',
               'rounds', 'next_try', 'series_title', 'series', 'title', 'ep_title', 'episode_title', 'phase', 'moved'}
 VIEWS = ('all', 'queue', 'history', 'errors', 'series')
+STATES = ('all', 'hide_complete', 'errors', 'open')
+MAX_SEARCH = 200
 
 
 class ApiError(Exception):
@@ -82,6 +84,25 @@ def public_series(row):
     return out
 
 
+def series_state(row):
+    """An error outranks everything else, so a broken series is never hidden behind 'paused'."""
+    if row.get('failed_episodes'):
+        return 'error'
+    if not row.get('active', True):
+        return 'paused'
+    done, total = row.get('completed_episodes', 0), row.get('total_episodes', 0)
+    if not total:
+        return 'empty'
+    return 'complete' if done >= total else 'open'
+
+
+def state_filter(query):
+    state = query.get('state', ['all'])[0] or 'all'
+    if state not in STATES:
+        raise ValueError('invalid state')
+    return state
+
+
 def public_job(row):
     job = {k: v for k, v in row.items() if k in JOB_FIELDS}
     if row.get('error') or row.get('move_error'):
@@ -119,7 +140,16 @@ class ApiMixin:
             return self.api_json(self.status(query))
         if path == '/api/v1/series':
             page, per_page = paging(query)
-            rows = app.list_series(provider=provider)
+            state = state_filter(query)
+            search = query.get('q', [''])[0].strip()
+            if len(search) > MAX_SEARCH:
+                raise ValueError('search too long')
+            rows = [dict(r, state=series_state(r)) for r in app.list_series(provider=provider)]
+            if search:
+                rows = [r for r in rows if search.casefold() in str(r.get('title', '')).casefold()]
+            if state != 'all':
+                wanted = {'errors': ('error',), 'open': ('open',), 'hide_complete': ('error', 'open', 'paused', 'empty')}[state]
+                rows = [r for r in rows if r['state'] in wanted]
             pages = max(1, (len(rows) + per_page - 1) // per_page)
             page = min(page, pages)
             return self.api_json({'items': [public_series(r) for r in rows[(page - 1) * per_page:page * per_page]],
@@ -132,8 +162,12 @@ class ApiMixin:
             except (KeyError, StopIteration):
                 raise ApiError(404, 'Not found')
             page, per_page = paging(query)
+            state = state_filter(query)
             jobs = app.jobs_page(provider=series.get('provider_id'), view='series', series_id=ident, page=page,
-                                 per_page=per_page)
+                                 per_page=per_page, **({} if state == 'all' else {'state': state}))
+            progress = app.series_progress(ident)
+            series = dict(series, **{k: progress[k] for k in ('completed_episodes', 'total_episodes', 'failed_episodes')},
+                          state=series_state(progress))
             return self.api_json({'series': public_series(series),
                                   'jobs': {'items': [public_job(r) for r in jobs['items']],
                                            **{k: v for k, v in jobs.items() if k != 'items'}}})
@@ -194,6 +228,9 @@ class ApiMixin:
                                    start_season=extra.get('start_season', 0),
                                    start_episode=extra.get('start_episode', 0), handle=extra.get('handle') or None)
             return self.api_json({'id': int(ident)}, 201)
+        match = re.fullmatch(r'/api/v1/series/([1-9][0-9]*)/retry_failed', path)
+        if match:
+            return self.api_json({'ok': True, 'retried': app.retry_failed(int(match[1]))})
         match = re.fullmatch(r'/api/v1/series/([1-9][0-9]*)/(sync|remove|preferences)', path)
         if match:
             ident, action = int(match[1]), match[2]
