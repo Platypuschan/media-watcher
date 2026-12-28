@@ -36,6 +36,9 @@ class FakeApplication:
         self.calls.append(('add', provider, value, kw))
         self.series.append(dict(id=len(self.series)+1, provider_id=provider, title=value, **kw))
         return len(self.series)
+    def series_progress(self, ident):
+        return dict(completed_episodes=0, total_episodes=0, failed_episodes=0)
+
     def get_series(self, ident):
         return next(s for s in self.series if s['id'] == ident)
     def sync_series(self, ident): self.calls.append(('sync', ident))

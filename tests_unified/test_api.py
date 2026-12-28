@@ -230,10 +230,6 @@ class WebUiConfigTest(unittest.TestCase):
             self.load({'MW_WEB_UI': 'maybe'})
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class ApiRealDatabaseTest(unittest.TestCase):
     """The JSON API against the real Application and SQLite schema (JD never contacted)."""
 
@@ -280,3 +276,79 @@ class ApiRealDatabaseTest(unittest.TestCase):
         self.assertEqual(self.call('GET', '/api/v1/settings')[1]['settings']['aw']['max_attempts'], 7)
         self.assertEqual(self.call('GET', '/api/v1/series/99')[0], 404)
         self.assertEqual(self.call('POST', '/api/v1/series/99/sync', {})[0] in (404, 503), True)
+
+
+class SeriesStateTest(unittest.TestCase):
+    """Search, state filter, episode filter and bulk retry against the real SQLite schema."""
+    setUp = ApiRealDatabaseTest.setUp
+    call = ApiRealDatabaseTest.call
+
+    def seed(self):
+        from media_watcher import db
+        with self.app.connection() as c, db.transaction(c):
+            c.execute('DELETE FROM jobs'); c.execute('DELETE FROM episode_langs'); c.execute('DELETE FROM episodes'); c.execute('DELETE FROM series')
+            for sid, title, active in [(1, 'Über Alles', 1), (2, 'Complete Show', 1), (3, 'Broken Show', 1), (4, 'Paused Broken', 0), (5, 'Paused Show', 0)]:
+                c.execute("INSERT INTO series(id,provider_id,slug,title,languages,active,added_at) VALUES(?,'aw',?,?,'[\"de\"]',?,0)", (sid, 's%d' % sid, title, active))
+            # id, series, episode, status, error, move_error
+            rows = [(1, 1, 1, 'done', None, None), (2, 1, 2, 'new', None, None), (3, 2, 1, 'done', None, None),
+                    (4, 3, 1, 'done', None, None), (5, 3, 2, 'failed', 'x', None), (6, 3, 3, 'new', 'x', None),
+                    (7, 3, 4, 'done', None, 'move'), (8, 3, 5, 'new', None, None), (9, 3, 6, 'skipped', 'x', None),
+                    (10, 4, 1, 'failed', 'x', None), (11, 5, 1, 'new', None, None)]
+            for jid, sid, number, status, error, move_error in rows:
+                c.execute('INSERT INTO episodes(id,series_id,url,season,episode,first_seen) VALUES(?,?,?,1,?,0)', (jid, sid, 'https://f.invalid/%d' % jid, number))
+                c.execute("INSERT INTO episode_langs(episode_id,lang,path,first_seen) VALUES(?,'de','p',0)", (jid,))
+                c.execute("INSERT INTO jobs(id,episode_id,lang,status,error,move_error,attempts,next_try,created_at) VALUES(?,?,'de',?,?,?,2,99999,0)",
+                          (jid, jid, status, error, move_error))
+
+    def titles(self, query):
+        code, doc = self.call('GET', '/api/v1/series' + query)
+        self.assertEqual(code, 200, doc)
+        return [s['title'] for s in doc['items']]
+
+    def test_series_states_search_and_filter_before_paging(self):
+        self.seed()
+        states = {s['title']: (s['state'], s['failed_episodes']) for s in self.call('GET', '/api/v1/series')[1]['items']}
+        self.assertEqual(states, {'Über Alles': ('open', 0), 'Complete Show': ('complete', 0), 'Broken Show': ('error', 3),
+                                  'Paused Broken': ('error', 1), 'Paused Show': ('paused', 0)})
+        self.assertEqual(self.titles('?q=%C3%BCber'), ['Über Alles'])
+        self.assertEqual(self.titles('?q=show&state=hide_complete'), ['Broken Show', 'Paused Show'])
+        self.assertEqual(self.titles('?state=errors'), ['Broken Show', 'Paused Broken'])
+        self.assertEqual(self.titles('?state=open'), ['Über Alles'])
+        code, doc = self.call('GET', '/api/v1/series?state=errors&per_page=1&page=2')
+        self.assertEqual((doc['total'], doc['pages'], doc['items'][0]['title']), (2, 2, 'Paused Broken'))
+        self.assertEqual(self.call('GET', '/api/v1/series?state=evil')[0], 400)
+        self.assertEqual(self.call('GET', '/api/v1/series?q=' + 'x' * 201)[0], 400)
+
+    def test_episode_filter_of_one_series(self):
+        self.seed()
+        def ids(state):
+            code, doc = self.call('GET', '/api/v1/series/3?state=' + state)
+            self.assertEqual(code, 200, doc)
+            self.assertEqual((doc['series']['state'], doc['series']['failed_episodes']), ('error', 3))
+            return [j['id'] for j in doc['jobs']['items']]
+        self.assertEqual(ids('all'), [4, 5, 6, 7, 8, 9])
+        self.assertEqual(ids('hide_complete'), [5, 6, 7, 8, 9])
+        self.assertEqual(ids('errors'), [5, 6, 7])
+        self.assertEqual(ids('open'), [8])
+        self.assertEqual(self.call('GET', '/api/v1/series/3?state=evil')[0], 400)
+
+    def test_retry_failed_resets_only_failed_downloads_of_that_series(self):
+        self.seed()
+        import tempfile
+        from media_watcher import db
+        source = tempfile.NamedTemporaryFile(); self.addCleanup(source.close)
+        with self.app.connection() as c, db.transaction(c):
+            c.execute('UPDATE jobs SET file=? WHERE id=7', (source.name,))  # downloaded file still there
+        self.assertEqual(self.call('POST', '/api/v1/series/3/retry_failed', {}), (200, {'ok': True, 'retried': 2}))
+        with self.app.connection() as c:
+            jobs = {r['id']: (r['status'], r['error'], r['attempts'], r['next_try']) for r in c.execute('SELECT * FROM jobs')}
+        self.assertEqual(jobs[5], ('new', None, 0, 0))
+        self.assertEqual(jobs[6], ('new', None, 0, 0))
+        self.assertEqual(jobs[7][0], 'done')       # downloaded already: the media move is retried by its worker
+        self.assertEqual(jobs[9][0], 'skipped')    # deliberately skipped stays skipped
+        self.assertEqual(jobs[10], ('failed', 'x', 2, 99999))  # other series untouched
+        self.assertEqual(self.call('POST', '/api/v1/series/99/retry_failed', {})[0], 404)
+
+
+if __name__ == '__main__':
+    unittest.main()
