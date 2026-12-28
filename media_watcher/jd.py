@@ -124,6 +124,15 @@ class JDClient:
         for l in grabbed: l['enabled']=l['uuid'] in enabled; l['_grabber']=False
         return grabbed+[l for l in links if l not in grabbed]
 
+    def park(self,links):
+        """Move late linkgrabber arrivals to the download list without starting them: fallback mirrors.
+        Subtitles and other side files stay enabled, like in activate()."""
+        ids = [l['uuid'] for l in links]
+        self.api('linkgrabberv2/setEnabled',False,ids,[])
+        side = [l['uuid'] for l in links if auxiliary(l)]
+        if side: self.api('linkgrabberv2/setEnabled',True,side,[])
+        self.api('linkgrabberv2/moveToDownloadlist',ids,[])
+
     def set_enabled(self,uuids,enabled):
         return self.api('downloadsV2/setEnabled',bool(enabled),list(uuids),[])
 
