@@ -35,7 +35,10 @@ class RouteScriptTest(unittest.TestCase):
     def test_route_requires_organizr_login_and_lan(self):
         calls, state, failed = self.run_script(True)
         self.assertFalse(failed)
-        self.assertNotIn('delete-route', calls)
+        self.assertEqual(calls, ['list-routes', 'delete-route', 'set-route', 'get-route'])
+        # Shared host: never deletable in the UI and never owner of the certificate.
+        self.assertEqual((state['user_created'], state['lets_encrypt']), (False, False))
+        self.assertNotIn('lets_encrypt_cleanup', state)
         self.assertEqual(state['forward_auth']['address'], 'http://127.0.0.1:20001/api/v2/auth?group=1')
         self.assertEqual((state['path'], state['ip_allowlist']), ('/jd', ['10.0.0.0/24']))
 
