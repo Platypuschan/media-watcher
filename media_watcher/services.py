@@ -341,7 +341,7 @@ class Application:
         try: links = self.jd.snapshot()
         except Exception:
             self._observe(None); return {'state':'jd_unavailable'}
-        links = self._purge_stale_grabber(self._purge_abandoned(links))
+        links = self._purge_filed_downloads(self._purge_stale_grabber(self._purge_abandoned(links)))
         byid = {l['uuid']:l for l in links}
         jobs = self.list_jobs()
         for j in jobs:
@@ -564,6 +564,26 @@ class Application:
         except Exception: return links
         ids = {l['uuid'] for l in stale}
         return [l for l in links if l['uuid'] not in ids]
+
+    def _purge_filed_downloads(self,links):
+        """Drop download list entries of jobs whose file is in the library; only the entry goes, never a file.
+        Ownership is proven by UUID, so anything the user added stays, as does everything still running."""
+        listed = {l['uuid'] for l in links if not l.get('_grabber') and not l.get('running')}
+        if not listed: return links
+        filed, needed = set(), set()
+        with self.connection() as c:
+            rows = [(r['uuid'],r) for r in c.execute('SELECT l.uuid,j.status,j.media_file,j.move_error FROM download_links l '
+                    'JOIN download_groups g ON g.id=l.group_id JOIN jobs j ON j.id=g.job_id')]
+            for r in c.execute('SELECT link_uuids,status,media_file,move_error FROM jobs WHERE link_uuids IS NOT NULL'):
+                rows += [(u,r) for u in json.loads(r['link_uuids'] or '[]')]
+        for ident,r in rows:
+            done = r['status']=='done' and r['media_file'] and r['move_error'] is None
+            (filed if done else needed).add(ident)
+        stale = sorted(listed & (filed-needed))[:MAX_STALE_REMOVALS]
+        if not stale: return links
+        try: self.jd.remove(stale)
+        except Exception: return links
+        return [l for l in links if l['uuid'] not in set(stale)]
 
     def _adopt_late(self,j,links):
         """Add mirrors that arrived after adoption to the job as further fallbacks."""
