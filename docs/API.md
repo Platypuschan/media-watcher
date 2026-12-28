@@ -25,7 +25,8 @@ Antworten sind JSON; Fehler sind `{"error": "..."}` ohne interne Details (400 un
 
 - `/api/v1/series` `{provider, value, languages?, include_extras?, start_season?, start_episode?, handle?}` → 201 `{id}`
 - `/api/v1/series/<id>/retry_failed` → `{retried}`: alle fehlgeschlagenen oder nach einem Fehler wartenden Downloads
-  (übersprungene und bereits geladene mit Verschiebefehler bleiben unberührt)
+  sowie Verschiebefehler, deren Quelldatei fehlt
+  (übersprungene und noch vorhandene Downloads bleiben unberührt)
 - `/api/v1/series/<id>/sync` · `/remove` · `/preferences` (`languages` Liste, `handle` Text, `include_extras`/`active`
   Boolean, `start_season`/`start_episode` ganze Zahl)
 - `/api/v1/jobs/<id>/retry` · `/skip` · `/resolve` `{action: "skip"|"retry", acknowledge_unobserved?: bool}`

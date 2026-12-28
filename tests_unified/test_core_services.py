@@ -351,3 +351,43 @@ class CoreServicesTest(unittest.TestCase):
         self.assertEqual(Path(j['media_file']).read_bytes(),b'video')
         self.assertTrue(Path(j['media_file']).with_suffix('.de.srt').exists())
         self.assertFalse(video.exists())
+
+    def _moved_job(self):
+        app=self.app(); app.add_series('aw','same')
+        for other in app.list_jobs()[1:]: app.skip_job(other['id'])  # keep the single JD slot for this episode
+        app.tick()
+        root=Path(self.tmp.name); video=root/'Example.Show.S01E01.mkv'; video.write_bytes(b'broken')
+        self.jd.links[0].update(finished=True,saveTo=str(root))
+        app.tick(); app.update_settings('aw',{'media_dir':str(root/'library')}); app.media_tick()
+        return app,app.list_jobs()[0],video
+
+    def test_retry_after_deleting_a_library_file_downloads_and_moves_it_again(self):
+        app,job,video=self._moved_job()
+        library=Path(job['media_file']); library.unlink(); self.jd.links=[]
+        app.retry_job(job['id'])
+        app.tick()
+        self.assertEqual(self.jd.adds,2)
+        video.write_bytes(b'fresh')
+        self.jd.links[0].update(finished=True,saveTo=str(video.parent))
+        app.tick(); app.media_tick()
+        self.assertEqual(library.read_bytes(),b'fresh')
+        self.assertFalse(video.exists())
+
+    def test_retry_of_an_episode_still_in_the_library_does_not_download_it_twice(self):
+        app,job,_=self._moved_job(); self.jd.links=[]
+        app.retry_job(job['id']); app.tick()
+        again=app.list_jobs()[0]
+        self.assertEqual((again['status'],again['media_file'],self.jd.adds),('done',job['media_file'],1))
+
+    def test_move_failure_without_its_source_is_retried_in_bulk_and_one_with_source_is_not(self):
+        app=self.app(); app.add_series('aw','same')
+        series=app.list_jobs()[0]['series_id']
+        source=Path(self.tmp.name)/'still-there.mkv'; source.write_bytes(b'video')
+        first,second=[j['id'] for j in app.list_jobs()][:2]
+        with app.connection() as c, db.transaction(c):
+            c.execute("UPDATE jobs SET status='done',move_error='x',file=? WHERE id=?",(str(source),first))
+            c.execute("UPDATE jobs SET status='done',move_error='x',file=? WHERE id=?",(str(source.with_name('gone.mkv')),second))
+        self.assertEqual(app.retry_failed(series),1)
+        jobs={j['id']:j for j in app.list_jobs()}
+        self.assertEqual((jobs[first]['status'],jobs[first]['move_error']),('done','x'))
+        self.assertEqual((jobs[second]['status'],jobs[second]['move_error'],jobs[second]['file']),('new',None,None))

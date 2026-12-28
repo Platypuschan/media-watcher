@@ -1,6 +1,7 @@
 """Source-neutral application services. Every network operation is outside SQL writes."""
 import copy
 import json
+import os
 import re
 import threading
 import time
@@ -53,6 +54,10 @@ EPISODE_STATES = {
     'errors': ERROR_SQL,
     'open': "j.status IN ('new','submitting','queued') AND j.error IS NULL AND " + INCOMPLETE_SQL,
 }
+# A retry is a new download: nothing of the previous result may stay. A left-over media_file would make the media
+# worker skip the new file for good. (The library preflight still prevents downloading what is already there.)
+RETRY_SQL = ("UPDATE jobs SET status='new',attempts=0,rounds=0,next_try=0,error=NULL,submission_token=NULL,link_uuids=NULL,"
+             "file=NULL,media_file=NULL,move_error=NULL,done_at=NULL,queued_at=NULL,stuck_since=NULL ")
 VIEWS = {
     'queue': ("(j.status IN ('new','submitting','queued') OR (j.status='done' AND COALESCE(j.file,'')<>'' AND COALESCE(j.media_file,'')=''))",
               "CASE j.status WHEN 'submitting' THEN 0 WHEN 'queued' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,(j.attempts>0 OR j.rounds>0),j.id"),
@@ -238,16 +243,21 @@ class Application:
             j = c.execute('SELECT status FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not j: raise KeyError(job_id)
             if j['status'] in ('queued','submitting'): raise ValueError('Active job must be reconciled or skipped first')
-            c.execute("UPDATE jobs SET status='new',attempts=0,rounds=0,next_try=0,error=NULL,submission_token=NULL,link_uuids=NULL WHERE id=?",(job_id,))
+            c.execute(RETRY_SQL+'WHERE id=?',(job_id,))
 
     def retry_failed(self, series_id):
-        """Retry every failed or waiting-after-error download of one series. Running jobs are left alone,
-        skipped ones stay skipped, and finished files whose move failed are not downloaded again."""
+        """Retry every failed or waiting-after-error download of one series, plus finished ones whose move failed
+        and whose source file is gone (they can never move). Running jobs are left alone, skipped ones stay
+        skipped, and downloaded files that still exist are not downloaded again."""
         with self.connection() as c, db.transaction(c):
             if not c.execute('SELECT 1 FROM series WHERE id=?',(series_id,)).fetchone(): raise KeyError(series_id)
-            return c.execute("UPDATE jobs SET status='new',attempts=0,rounds=0,next_try=0,error=NULL,submission_token=NULL,link_uuids=NULL "
-                             "WHERE (status='failed' OR (status='new' AND error IS NOT NULL)) "
-                             "AND episode_id IN (SELECT id FROM episodes WHERE series_id=?)",(series_id,)).rowcount
+            rows = c.execute('SELECT j.id,j.status,j.error,j.file,j.media_file,j.move_error FROM jobs j JOIN episodes e '
+                             'ON e.id=j.episode_id WHERE e.series_id=?',(series_id,)).fetchall()
+            ids = [r['id'] for r in rows if r['status']=='failed' or (r['status']=='new' and r['error'] is not None)
+                   or (r['status']=='done' and r['move_error'] is not None and not r['media_file']
+                       and not os.path.exists(r['file'] or ''))]
+            for ident in ids: c.execute(RETRY_SQL+'WHERE id=?',(ident,))
+            return len(ids)
 
     def skip_job(self, job_id):
         j = next((j for j in self.list_jobs() if j['id']==job_id),None)

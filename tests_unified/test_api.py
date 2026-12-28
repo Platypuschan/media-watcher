@@ -334,6 +334,11 @@ class SeriesStateTest(unittest.TestCase):
 
     def test_retry_failed_resets_only_failed_downloads_of_that_series(self):
         self.seed()
+        import tempfile
+        from media_watcher import db
+        source = tempfile.NamedTemporaryFile(); self.addCleanup(source.close)
+        with self.app.connection() as c, db.transaction(c):
+            c.execute('UPDATE jobs SET file=? WHERE id=7', (source.name,))  # downloaded file still there
         self.assertEqual(self.call('POST', '/api/v1/series/3/retry_failed', {}), (200, {'ok': True, 'retried': 2}))
         with self.app.connection() as c:
             jobs = {r['id']: (r['status'], r['error'], r['attempts'], r['next_try']) for r in c.execute('SELECT * FROM jobs')}
